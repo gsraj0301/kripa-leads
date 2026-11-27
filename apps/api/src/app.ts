@@ -5,6 +5,7 @@ import { requireActor } from "./auth";
 import { HttpError } from "./http";
 import type { AppEnv } from "./env";
 import { metaRoutes } from "./routes/meta";
+import { reviewRoutes } from "./routes/review";
 import { runRoutes } from "./routes/runs";
 import { settingsRoutes } from "./routes/settings";
 
@@ -47,6 +48,7 @@ export function createApp() {
 
   api.route("/", metaRoutes);
   api.route("/settings", settingsRoutes);
+  api.route("/", reviewRoutes);
   api.route("/", runRoutes);
 
   api.all("*", (c) => {

@@ -20,12 +20,32 @@ function makeRun(area = "Chennai"): Run {
       raw: 0,
       valid: 0,
       enriched: 0,
+      enrichmentFailures: 0,
+      pagesFetched: 0,
+      skippedNoWebsite: 0,
+      robotsBlocked: 0,
       scored: 0,
       belowFloor: 0,
       notScored: 0,
+      qualified: 0,
+      rejected: 0,
       exported: 0,
       creditsUsed: 0,
       tokensUsed: 0,
+      tokensIn: 0,
+      tokensOut: 0,
+      extractionCalls: 0,
+      extractionFailures: 0,
+      quoteFailures: 0,
+      quoteChecks: 0,
+      countFailures: 0,
+      countChecks: 0,
+      enrichmentFailureReasons: {},
+      droppedDelivered: 0,
+      enterpriseExcluded: 0,
+      invalid: 0,
+      duplicatePlaceIds: 0,
+      duplicateCompanyKeys: 0,
     },
     createdAt: "2026-11-21T10:00:00.000Z",
     updatedAt: "2026-11-21T10:00:00.000Z",
@@ -90,6 +110,8 @@ function makeSettings(): Settings {
       enrichedPerValid: 0.56,
       scoredPerEnriched: 0.84,
       aboveFloorPerScored: 0.30,
+      observedRuns: 1,
+      observedCities: 1,
     },
     configVersion: 1,
     approved: false,
@@ -145,25 +167,25 @@ describe("buildExportWorkbook", () => {
     expect(workbook.SheetNames).toContain("Prospects");
     expect(workbook.SheetNames).toContain("Sources");
     expect(workbook.SheetNames).toContain("Run Summary");
-    const sheet = workbook.Sheets["Prospects"];
-    expect(sheet["A1"].v).toContain("OpenStreetMap");
+    const sheet = workbook.Sheets["Prospects"]!;
+    expect(sheet["A1"]!.v).toContain("OpenStreetMap");
     // header row + attribution row, no data rows
-    expect(sheet["A2"].v).toBe("Rank");
+    expect(sheet["A2"]!.v).toBe("Rank");
   });
 
   it("builds a workbook with one row", () => {
     const workbook = buildExportWorkbook([makeProspect(1)], run, settings);
-    const sheet = workbook.Sheets["Prospects"];
-    expect(sheet["A3"].v).toBe(1); // rank
-    expect(sheet["B3"].v).toBe("Business 1");
+    const sheet = workbook.Sheets["Prospects"]!;
+    expect(sheet["A3"]!.v).toBe(1); // rank
+    expect(sheet["B3"]!.v).toBe("Business 1");
   });
 
   it("builds a workbook with 500 rows", () => {
     const prospects = Array.from({ length: 500 }, (_, i) => makeProspect(i));
     const workbook = buildExportWorkbook(prospects, run, settings);
-    const sheet = workbook.Sheets["Prospects"];
+    const sheet = workbook.Sheets["Prospects"]!;
     // attribution row 1, header row 2, data rank N at row N+2
-    expect(sheet["A502"].v).toBe(500);
+    expect(sheet["A502"]!.v).toBe(500);
     const bytes = XLSX.write(workbook, { bookType: "xlsx", type: "array" });
     expect(bytes.byteLength).toBeGreaterThan(0);
   });

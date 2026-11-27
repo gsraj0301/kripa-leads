@@ -4,5 +4,6 @@ export * from "./queries/settings";
 export * from "./queries/runs";
 export * from "./queries/prospects";
 export * from "./queries/deliveries";
+export * from "./queries/do-not-contact";
 export * from "./queries/events";
 export * from "./queries/exports";

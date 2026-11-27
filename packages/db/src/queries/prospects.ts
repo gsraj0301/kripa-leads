@@ -297,6 +297,78 @@ export async function listProspectsByRun(db: D1Database, runId: string): Promise
   return rows.results.map(toProspect);
 }
 
+export interface ProspectReviewFilter {
+  statuses?: string[];
+  needsManualContactResearch?: boolean;
+}
+
+export async function listProspectsForReview(
+  db: D1Database,
+  runId: string,
+  filter: ProspectReviewFilter = {},
+): Promise<Prospect[]> {
+  const clauses = ["run_id = ?"];
+  const binds: (string | number | null)[] = [runId];
+  const statuses = filter.statuses ?? [];
+  if (statuses.length > 0) {
+    clauses.push(`status IN (${statuses.map(() => "?").join(", ")})`);
+    binds.push(...statuses);
+  }
+  if (filter.needsManualContactResearch) {
+    clauses.push("needs_manual_contact_research = 1");
+  }
+  const rows = await db
+    .prepare(
+      `SELECT * FROM prospects WHERE ${clauses.join(" AND ")}
+        ORDER BY CASE WHEN fit_score IS NULL THEN 1 ELSE 0 END,
+                 fit_score DESC, contactability_score DESC, created_at ASC`,
+    )
+    .bind(...binds)
+    .all<ProspectRow>();
+  return rows.results.map(toProspect);
+}
+
+export interface ProspectContactUpdate {
+  phone?: string | null;
+  email?: string | null;
+  website?: string | null;
+  needsManualContactResearch?: boolean;
+}
+
+export async function updateProspectContact(
+  db: D1Database,
+  id: string,
+  patch: ProspectContactUpdate,
+): Promise<Prospect | null> {
+  const sets: string[] = [];
+  const binds: (string | number | null)[] = [];
+  if (patch.phone !== undefined) {
+    sets.push("phone = ?");
+    binds.push(patch.phone);
+  }
+  if (patch.email !== undefined) {
+    sets.push("email = ?");
+    binds.push(patch.email);
+  }
+  if (patch.website !== undefined) {
+    sets.push("website = ?");
+    binds.push(patch.website);
+  }
+  if (patch.needsManualContactResearch !== undefined) {
+    sets.push("needs_manual_contact_research = ?");
+    binds.push(patch.needsManualContactResearch ? 1 : 0);
+  }
+  if (sets.length === 0) return getProspect(db, id);
+  sets.push("updated_at = ?");
+  binds.push(nowIso());
+  binds.push(id);
+  await db
+    .prepare(`UPDATE prospects SET ${sets.join(", ")} WHERE id = ?`)
+    .bind(...binds)
+    .run();
+  return getProspect(db, id);
+}
+
 export async function getProspect(db: D1Database, id: string): Promise<Prospect | null> {
   const row = await db.prepare("SELECT * FROM prospects WHERE id = ?").bind(id).first<ProspectRow>();
   return row ? toProspect(row) : null;

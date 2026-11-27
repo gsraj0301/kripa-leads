@@ -8,5 +8,6 @@ export * from "./segment";
 export * from "./settings";
 export * from "./scoring";
 export * from "./prospect";
+export * from "./review";
 export * from "./run";
 export * from "./api";

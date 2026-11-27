@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { IsoDateSchema } from "./common";
 import { ProspectSchema } from "./prospect";
 import { RunSchema } from "./run";
 import { SegmentSchema } from "./segment";
@@ -45,6 +46,24 @@ export const RunCreateSchema = z.object({
 export const RunResponseSchema = z.object({ run: RunSchema });
 export const RunListResponseSchema = z.object({ runs: z.array(RunSchema) });
 export const ProspectListResponseSchema = z.object({ prospects: z.array(ProspectSchema) });
+export const ProspectResponseSchema = z.object({ prospect: ProspectSchema });
+
+export const EventSchema = z.object({
+  id: z.string().min(1),
+  runId: z.string().nullable(),
+  prospectId: z.string().nullable(),
+  eventType: z.string().min(1),
+  payload: z.record(z.string(), z.unknown()),
+  actorEmail: z.string().nullable(),
+  createdAt: IsoDateSchema,
+});
+
+export const EventsResponseSchema = z.object({ events: z.array(EventSchema) });
+
+export const ProspectListQuerySchema = z.object({
+  status: z.string().optional(),
+  manual: z.enum(["0", "1"]).optional(),
+});
 
 export { SettingsApproveSchema, SettingsSchema, SettingsUpdateSchema };
 
@@ -57,3 +76,7 @@ export type RunCreate = z.infer<typeof RunCreateSchema>;
 export type RunResponse = z.infer<typeof RunResponseSchema>;
 export type RunListResponse = z.infer<typeof RunListResponseSchema>;
 export type ProspectListResponse = z.infer<typeof ProspectListResponseSchema>;
+export type ProspectResponse = z.infer<typeof ProspectResponseSchema>;
+export type Event = z.infer<typeof EventSchema>;
+export type EventsResponse = z.infer<typeof EventsResponseSchema>;
+export type ProspectListQuery = z.infer<typeof ProspectListQuerySchema>;

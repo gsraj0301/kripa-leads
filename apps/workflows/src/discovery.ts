@@ -232,6 +232,8 @@ export async function discoverRun(
     scored: 0,
     notScored: 0,
     belowFloor: 0,
+    qualified: 0,
+    rejected: 0,
     exported: 0,
     creditsUsed: client.creditsUsed,
     tokensUsed: 0,

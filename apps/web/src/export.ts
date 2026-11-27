@@ -146,6 +146,8 @@ export function buildExportWorkbook(prospects: Prospect[], run: Run, settings: S
     ["Scored", counts.scored ?? ""],
     ["Below floor", counts.belowFloor ?? ""],
     ["Not scored", counts.notScored ?? ""],
+    ["Qualified", counts.qualified ?? ""],
+    ["Rejected", counts.rejected ?? ""],
     ["Exported", counts.exported ?? ""],
     ["Credits used", counts.creditsUsed ?? ""],
     ["Tokens used", counts.tokensUsed ?? ""],
@@ -157,17 +159,35 @@ export function buildExportWorkbook(prospects: Prospect[], run: Run, settings: S
   return workbook;
 }
 
+interface BrowserUrl {
+  createObjectURL(blob: Blob): string;
+  revokeObjectURL(url: string): void;
+}
+
+interface BrowserDocument {
+  createElement(tag: string): { href: string; download: string; click(): void };
+  body: { appendChild(node: unknown): void; removeChild(node: unknown): void };
+}
+
+function browserGlobals(): { url: BrowserUrl; doc: BrowserDocument } {
+  const scope = globalThis as unknown as { URL: BrowserUrl; document: BrowserDocument };
+  return { url: scope.URL, doc: scope.document };
+}
+
 export function downloadWorkbook(workbook: XLSX.WorkBook, filename: string): void {
   const data = XLSX.write(workbook, { bookType: "xlsx", type: "array" });
-  const blob = new Blob([data], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement("a");
+  const blob = new Blob([data], {
+    type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  });
+  const { url: browserUrl, doc } = browserGlobals();
+  const url = browserUrl.createObjectURL(blob);
+  const anchor = doc.createElement("a");
   anchor.href = url;
   anchor.download = filename;
-  document.body.appendChild(anchor);
+  doc.body.appendChild(anchor);
   anchor.click();
-  document.body.removeChild(anchor);
-  URL.revokeObjectURL(url);
+  doc.body.removeChild(anchor);
+  browserUrl.revokeObjectURL(url);
 }
 
 export function exportFilename(run: Run): string {

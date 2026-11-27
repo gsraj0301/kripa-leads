@@ -3,17 +3,27 @@ import {
   createRun,
   ensureSettings,
   getCreditsUsedOnDate,
+  getDeliveredCompanyKeys,
   getRun,
   insertEvent,
   listProspectsByRun,
+  listProspectsForReview,
   listRuns,
+  recordDelivery,
+  recordExport,
+  isSuppressed,
+  getSuppressedKeys,
+  nowIso,
   updateRunStatus,
 } from "@kripa/db";
 import {
+  EXPORTABLE_STATUSES,
   GeocodeRequestSchema,
   GeoapifyClient,
   GeoapifyError,
   CreditBudgetError,
+  ProspectListQuerySchema,
+  ProspectStatusSchema,
   RunCreateSchema,
   estimateDiscoveryCredits,
   type ProspectListResponse,
@@ -148,7 +158,27 @@ runRoutes.get("/runs/:id", async (c) => {
 runRoutes.get("/runs/:id/prospects", async (c) => {
   const run = await getRun(c.env.DB, c.req.param("id"));
   if (!run) throw new HttpError(404, "not_found", "Run not found.");
-  const prospects = await listProspectsByRun(c.env.DB, run.id);
+
+  const query = ProspectListQuerySchema.parse({
+    status: c.req.query("status"),
+    manual: c.req.query("manual"),
+  });
+  const statuses = query.status
+    ? [...new Set(query.status.split(",").map((value) => value.trim()).filter(Boolean))]
+    : [];
+  for (const status of statuses) {
+    if (!ProspectStatusSchema.safeParse(status).success) {
+      throw new HttpError(400, "invalid_status", `Unknown prospect status: ${status}.`);
+    }
+  }
+
+  const prospects =
+    statuses.length > 0 || query.manual === "1"
+      ? await listProspectsForReview(c.env.DB, run.id, {
+          statuses,
+          needsManualContactResearch: query.manual === "1",
+        })
+      : await listProspectsByRun(c.env.DB, run.id);
   return c.json({ prospects } satisfies ProspectListResponse);
 });
 
@@ -182,4 +212,100 @@ runRoutes.post("/runs/:id/start", async (c) => {
     payload: { area: run.areaText },
   });
   return c.json({ run: started } satisfies RunResponse, 202);
+});
+
+const EXPORT_CAP = 5000;
+
+function serverExportFilename(run: { areaText?: string | null; createdAt?: string | null }): string {
+  const safe = (run.areaText ?? "run").replace(/[^a-z0-9]+/gi, "_").toLowerCase();
+  const day = new Date(run.createdAt ?? Date.now()).toISOString().slice(0, 10);
+  return `kripa-leads-${safe}-${day}.xlsx`;
+}
+
+runRoutes.post("/runs/:id/export", async (c) => {
+  const settings = await ensureSettings(c.env.DB);
+  if (!settings.exports.enabled) {
+    throw new HttpError(
+      403,
+      "exports_not_enabled",
+      "Exports are disabled pending Kripa sign-off.",
+    );
+  }
+  const run = await getRun(c.env.DB, c.req.param("id"));
+  if (!run) throw new HttpError(404, "not_found", "Run not found.");
+
+  const actorEmail = c.get("actor").email;
+  const prospects = await listProspectsByRun(c.env.DB, run.id);
+
+  const exportableStatuses = new Set(EXPORTABLE_STATUSES);
+  let exportable = prospects.filter((prospect) =>
+    exportableStatuses.has(prospect.status),
+  );
+
+  if (!run.includePreviouslyDelivered) {
+    const delivered = await getDeliveredCompanyKeys(
+      c.env.DB,
+      exportable.map((prospect) => prospect.companyKey),
+    );
+    exportable = exportable.filter((prospect) => !delivered.has(prospect.companyKey));
+  }
+
+  const suppressed = await getSuppressedKeys(
+    c.env.DB,
+    exportable.map((prospect) => prospect.companyKey),
+  );
+  exportable = exportable.filter((prospect) => !suppressed.has(prospect.companyKey));
+
+  if (exportable.length === 0) {
+    const totalScored = prospects.filter((p) => p.status === "scored").length;
+    const totalQualified = prospects.filter((p) => p.status === "qualified").length;
+    throw new HttpError(
+      409,
+      "no_exportable_prospects",
+      `No exportable prospects (${totalScored} scored, ${totalQualified} qualified). Expand the area, add categories, or lower the fit floor, and retry.`,
+    );
+  }
+
+  if (exportable.length > EXPORT_CAP) {
+    throw new HttpError(
+      409,
+      "export_cap_exceeded",
+      `${exportable.length} exportable prospects exceed the ${EXPORT_CAP}-row cap. Widen filters or export in batches.`,
+    );
+  }
+
+  const now = nowIso();
+  const filename = serverExportFilename(run);
+  for (const prospect of exportable) {
+    await recordDelivery(c.env.DB, {
+      companyKey: prospect.companyKey,
+      name: prospect.name,
+      domain: null,
+      runId: run.id,
+    });
+  }
+  await recordExport(c.env.DB, {
+    runId: run.id,
+    rowCount: exportable.length,
+    filename,
+    filters: { includePreviouslyDelivered: run.includePreviouslyDelivered },
+    actorEmail,
+  });
+  await updateRunStatus(c.env.DB, run.id, "exported");
+  await insertEvent(c.env.DB, {
+    runId: run.id,
+    eventType: "run_exported",
+    actorEmail,
+    payload: {
+      rowCount: exportable.length,
+      filename,
+      includePreviouslyDelivered: run.includePreviouslyDelivered,
+    },
+  });
+
+  return c.json({
+    rowCount: exportable.length,
+    filename,
+    exportedCompanyKeys: exportable.map((prospect) => prospect.companyKey),
+  });
 });

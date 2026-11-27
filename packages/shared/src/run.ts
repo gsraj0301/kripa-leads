@@ -12,6 +12,8 @@ export const RunCountsSchema = z.object({
   scored: z.number().int().min(0).default(0),
   notScored: z.number().int().min(0).default(0),
   belowFloor: z.number().int().min(0).default(0),
+  qualified: z.number().int().min(0).default(0),
+  rejected: z.number().int().min(0).default(0),
   exported: z.number().int().min(0).default(0),
   creditsUsed: z.number().int().min(0).default(0),
   tokensUsed: z.number().int().min(0).default(0),

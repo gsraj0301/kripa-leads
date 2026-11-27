@@ -232,6 +232,28 @@ export async function summarizeScoring(db: D1Database, runId: string): Promise<S
   };
 }
 
+export interface ReviewSummary {
+  qualified: number;
+  rejected: number;
+}
+
+export async function summarizeReview(db: D1Database, runId: string): Promise<ReviewSummary> {
+  const row = await db
+    .prepare(
+      `SELECT
+         COALESCE(SUM(CASE WHEN status = 'qualified' THEN 1 ELSE 0 END), 0) AS qualified,
+         COALESCE(SUM(CASE WHEN status = 'rejected' THEN 1 ELSE 0 END), 0) AS rejected
+       FROM prospects
+       WHERE run_id = ?`,
+    )
+    .bind(runId)
+    .first<{ qualified: number; rejected: number }>();
+  return {
+    qualified: Number(row?.qualified ?? 0),
+    rejected: Number(row?.rejected ?? 0),
+  };
+}
+
 export interface GroqUsageSummary {
   calls: number;
   tokensUsed: number;

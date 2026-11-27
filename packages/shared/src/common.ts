@@ -37,10 +37,13 @@ export const ProspectStatusSchema = z.enum([
   "scored",
   "not_scored",
   "below_floor",
-  "approved",
+  "qualified",
   "rejected",
   "exported",
 ]);
+
+export const EXPORTABLE_STATUSES = ["scored", "qualified"] as const;
+export type ExportableStatus = (typeof EXPORTABLE_STATUSES)[number];
 
 export const RunStatusSchema = z.enum([
   "planned",
@@ -50,6 +53,7 @@ export const RunStatusSchema = z.enum([
   "running",
   "paused",
   "completed",
+  "exported",
   "failed",
   "cancelled",
 ]);

@@ -1,7 +1,7 @@
 # PLAN — Kripa Lead Discovery and Qualification
 
-Status: M4 extraction and scoring deployed. Next: M5 review.
-Last updated: 2026-11-19.
+Status: M4 extraction and scoring deployed. M5 review implemented locally. M6 export implemented locally, gated behind `settings.exports.enabled` (default off, pending Kripa sign-off).
+Last updated: 2026-11-27.
 
 ## 1. Objective
 
@@ -318,7 +318,15 @@ Implemented and deployed:
 
 ### M5 — Review
 
-Two scores and bands; evidence quotes; `needs_manual_contact_research` filter; approve/reject; below-floor and not-scored views; events.
+Implemented locally (not deployed yet):
+
+- Prospect list filters: `all`, `scored`, `below_floor`, `not_scored`, `qualified`, `rejected`, plus a `needs_manual_contact_research` toggle. `GET /api/runs/:id/prospects?status=a,b&manual=1`.
+- Contact editing: `PATCH /api/runs/:id/prospects/:prospectId` updates phone, email, website, or the manual-research flag. Edits are rejected if they would leave the prospect with no contact channel, an invalid email, a non-http(s) website, or a phone outside 6-15 digits. A `prospect_edited` event records before/after values.
+- Human review: `POST /api/runs/:id/prospects/:prospectId/approve|reject|reset`. `approve` sets status `qualified` (human-only), `reject` sets `rejected`, and `reset` returns a reviewed prospect to its score-derived status (`scored`, `below_floor`, or `not_scored`). Events: `prospect_qualified`, `prospect_rejected`, `prospect_review_reset`.
+- Run counts gain `qualified` and `rejected`, refreshed after each review action. `GET /api/runs/:id/events?prospectId=` exposes the audit trail.
+- Web UI adds the filter bar, inline contact editor, approve/reject/reset controls, research-flag toggle, and per-prospect history. Rejected prospects are excluded from the client export payload.
+- Status enum now uses `qualified` (not `approved`) to match the locked decision. No migration is required; status is TEXT and counts are JSON.
+- Verification: typecheck clean, 90 unit tests, smoke covers filtered listing, contact edit, channel-required rejection, approve, events, reject, reset, and count refresh.
 
 ### M6 — Export
 
@@ -362,3 +370,4 @@ Kripa labels ~20 prospects good/bad. Present as a sanity check, not proof: 70% t
 | 2026-11-19 | M4 verification | Typecheck clean; 54 unit tests pass; smoke covers extraction/scoring defaults; live local Chennai run: 6 valid, 3 enriched, 3 below floor, 3 not scored, 3,986 tokens, 1/1 verified quotes, 9 credits. |
 | 2026-11-19 | Groq JSON validation | `openai/gpt-oss-120b` returned `json_validate_failed` with empty generation at a 400-token cap. Low reasoning effort plus an 800-token cap fixed it; a retry without `response_format` is retained as fallback. |
 | 2026-11-19 | M4 deploy | Worker `3d2f3245-ae0b-4a2b-9642-b7837c7ceab3` deployed; no new migration; `GROQ_API_KEY` set; `leads.kripa.tech` and `/api/health` still 302 to Access. |
+| 2026-11-27 | M5 verification | Typecheck clean; 90 unit tests pass; smoke seeds a scored prospect and covers filtered listing, contact edit, clearing all channels (400), approve -> `qualified`, review events, reject -> `rejected`, reset -> `scored`, and count refresh. |

@@ -9,6 +9,10 @@ import {
   type Run,
   type Settings,
   type ExportableStatus,
+  type ProspectNarrative,
+  type ScoreExplanation,
+  buildProspectNarrative,
+  type Verdict,
 } from "@kripa/shared";
 import { EXPORTABLE_STATUSES as EXPORTABLE_STATUS_LIST } from "@kripa/shared";
 import { buildExportWorkbook, downloadWorkbook, exportFilename } from "./export";
@@ -28,22 +32,22 @@ async function readError(response: Response): Promise<string> {
 }
 
 function statusClass(status: string): string {
-  if (status === "completed") return "bg-emerald-100 text-emerald-800";
-  if (status === "failed") return "bg-red-100 text-red-800";
-  if (status === "discovering") return "bg-sky-100 text-sky-800";
-  if (status === "enriching") return "bg-indigo-100 text-indigo-800";
-  if (status === "scoring") return "bg-violet-100 text-violet-800";
-  if (status === "planned") return "bg-amber-100 text-amber-800";
-  return "bg-slate-100 text-slate-600";
+  if (status === "completed") return "chip chip-ok";
+  if (status === "failed") return "chip chip-urgent";
+  if (status === "discovering") return "chip chip-brand";
+  if (status === "enriching") return "chip chip-brand";
+  if (status === "scoring") return "chip chip-brand";
+  if (status === "planned") return "chip chip-warn";
+  return "chip chip-neutral";
 }
 
 function prospectStatusClass(status: string): string {
-  if (status === "qualified") return "bg-emerald-100 text-emerald-800";
-  if (status === "rejected") return "bg-red-100 text-red-800";
-  if (status === "below_floor") return "bg-amber-100 text-amber-800";
-  if (status === "not_scored") return "bg-slate-200 text-slate-700";
-  if (status === "scored") return "bg-sky-100 text-sky-800";
-  return "bg-slate-100 text-slate-600";
+  if (status === "qualified") return "chip chip-brand";
+  if (status === "rejected") return "chip chip-urgent";
+  if (status === "below_floor") return "chip chip-warn";
+  if (status === "not_scored") return "chip chip-neutral";
+  if (status === "scored") return "chip chip-brand";
+  return "chip chip-neutral";
 }
 
 function hasReviewableProspects(run: Run): boolean {
@@ -78,97 +82,155 @@ const EXPORTABLE_STATUSES = new Set(EXPORTABLE_STATUS_LIST);
 
 const EMPTY_EDIT_DRAFT = { phone: "", email: "", website: "" };
 
-interface ExplainComponent {
-  points: number;
-  max: number;
-  observation: string;
-  reason: string;
+function verdictColor(verdict: Verdict): string {
+  switch (verdict) {
+    case "reach_out":
+      return "chip chip-ok";
+    case "review":
+      return "chip chip-warn";
+    case "skip":
+      return "chip chip-urgent";
+    case "cannot_assess":
+      return "chip chip-neutral";
+  }
 }
 
-interface ExplainData {
-  reason?: string;
-  detail?: string;
-  fit?: {
-    serviceFit: ExplainComponent;
-    size: ExplainComponent;
-    tenure: ExplainComponent;
-    geography: ExplainComponent;
-    negativeFlags?: Array<{ id: string; mode: string; points: number; applied: boolean }>;
-    total?: number;
+function verdictLabel(verdict: Verdict): string {
+  switch (verdict) {
+    case "reach_out":
+      return "Reach out";
+    case "review":
+      return "Review";
+    case "skip":
+      return "Skip";
+    case "cannot_assess":
+      return "Cannot assess";
+  }
+}
+
+function notScoredBreakdown(run: Run): Array<{ reason: string; count: number; label: string }> {
+  if (!run.counts || run.counts.notScored === 0) return [];
+  const reasonCounts: Record<string, number> = {};
+  if (run.counts.extractionFailures > 0) reasonCounts.extraction_failed = run.counts.extractionFailures;
+  if (run.counts.skippedNoWebsite > 0) reasonCounts.no_website = run.counts.skippedNoWebsite;
+  if (run.counts.enrichmentFailures > 0) reasonCounts.unreadable_website = run.counts.enrichmentFailures;
+  const other = (run.counts.notScored ?? 0) - (reasonCounts.extraction_failed ?? 0) - (reasonCounts.no_website ?? 0) - (reasonCounts.unreadable_website ?? 0);
+  if (other > 0) reasonCounts.other = other;
+  const reasonLabels: Record<string, string> = {
+    extraction_failed: "AI reading failed (retryable)",
+    no_website: "No website listed",
+    unreadable_website: "Website unreadable",
+    other: "Other / insufficient text",
   };
-  contactability?: {
-    reachableChannel: ExplainComponent;
-    workingSite: ExplainComponent;
-    contactPath: ExplainComponent;
-    freshness: ExplainComponent;
-    total?: number;
-  };
-  tags?: Array<{ id: string; points: number; present: boolean; verified: boolean; quote: string | null }>;
+  return Object.entries(reasonCounts).map(([reason, count]) => ({
+    reason,
+    count,
+    label: reasonLabels[reason] ?? reason,
+  }));
 }
 
-function componentLabel(key: string): string {
-  return key.replace(/([A-Z])/g, " $1").replace(/^./, (value) => value.toUpperCase());
-}
-
-function ExplainPanel({ prospect }: { prospect: Prospect }) {
-  const explain = prospect.scoreExplain as unknown as ExplainData;
-  if (!explain.fit || !explain.contactability) {
-    return (
-      <p className="mt-2 text-xs text-slate-500">
-        {explain.reason ?? "No score explanation."}
-        {explain.detail ? ` ${explain.detail}` : ""}
-      </p>
-    );
+function ExplainPanel({ prospect, settings }: { prospect: Prospect; settings: Settings }) {
+  const segment = settings.segments.find((s) => s.id === prospect.segmentId);
+  if (!segment) {
+    return <p className="mt-2 text-xs text-[color:var(--text-dim)]">No segment configuration found.</p>;
   }
 
-  const fitComponents = ["serviceFit", "size", "tenure", "geography"] as const;
-  const contactComponents = ["reachableChannel", "workingSite", "contactPath", "freshness"] as const;
-  const evidence = (explain.tags ?? []).filter((tag) => tag.present && tag.verified);
+  const narrative = buildProspectNarrative(
+    {
+      fitScore: prospect.fitScore,
+      fitBand: prospect.fitBand,
+      contactabilityScore: prospect.contactabilityScore,
+      contactabilityBand: prospect.contactabilityBand,
+      status: (prospect.status === "scored" || prospect.status === "below_floor" || prospect.status === "not_scored"
+        ? prospect.status
+        : "not_scored"),
+      needsManualContactResearch: prospect.needsManualContactResearch,
+      scoreExplain: prospect.scoreExplain as unknown as ScoreExplanation,
+    },
+    segment,
+    settings.scoring,
+    settings.narrative,
+    prospect.scoreExplain as unknown as ScoreExplanation,
+  );
+
+  const verdictChip = (
+    <span className={verdictColor(narrative.verdict)}>
+      {verdictLabel(narrative.verdict)}
+    </span>
+  );
 
   return (
-    <details className="mt-2 rounded border border-slate-200 bg-slate-50 p-2 text-xs">
-      <summary className="cursor-pointer font-medium text-slate-700">Why this score</summary>
-      <div className="mt-3 grid gap-3 sm:grid-cols-2">
-        <div>
-          <div className="mb-1 font-semibold text-slate-700">Fit</div>
-          {fitComponents.map((key) => {
-            const component = explain.fit?.[key];
-            if (!component) return null;
-            return (
-              <p key={key} className="text-slate-600">
-                <span className="font-medium text-slate-700">{componentLabel(key)}</span>{" "}
-                {component.points}/{component.max} · {component.observation} · {component.reason}
+    <details className="mt-2 rounded-s border border-[color:var(--rule)] bg-[var(--surface-2)] p-3 text-xs">
+      <summary className="cursor-pointer font-medium text-[color:var(--text)] flex items-center gap-2">
+        Why this score
+        {verdictChip}
+      </summary>
+      <div className="mt-3 space-y-3">
+        <p className="text-[color:var(--text)]">{narrative.summary}</p>
+
+        {narrative.whyReachOut.length > 0 && (
+          <div>
+            <div className="mb-1 font-semibold text-[color:var(--text)]">Why reach out</div>
+            <ul className="space-y-1">
+              {narrative.whyReachOut.map((item, idx) => (
+                <li key={idx} className="text-[color:var(--text-dim)]">
+                  <span className="font-medium text-[color:var(--text)]">{item.label}</span>: {item.benefit}
+                  {item.quote && <span className="ml-2 text-[color:var(--text-dim)]"> — “{item.quote}”</span>}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+
+        <div className="grid gap-3 sm:grid-cols-2">
+          <div className="rounded-s border border-[color:var(--rule)] bg-[var(--surface)] p-2">
+            <div className="mb-1 font-semibold text-[color:var(--text)]">{narrative.fit.label} — {narrative.fit.scoreText}</div>
+            {narrative.fit.components.map((comp) => (
+              <p key={comp.label} className="text-[color:var(--text-dim)]">
+                <span className="font-medium text-[color:var(--text)]">{comp.label}</span>: {comp.finding}
+                <span className="ml-2 text-[color:var(--text-dim)]">({comp.meaning})</span>
               </p>
-            );
-          })}
+            ))}
+          </div>
+
+          <div className="rounded-s border border-[color:var(--rule)] bg-[var(--surface)] p-2">
+            <div className="mb-1 font-semibold text-[color:var(--text)]">{narrative.contact.label} — {narrative.contact.scoreText}</div>
+            {narrative.contact.components.map((comp) => (
+              <p key={comp.label} className="text-[color:var(--text-dim)]">
+                <span className="font-medium text-[color:var(--text)]">{comp.label}</span>: {comp.finding}
+                <span className="ml-2 text-[color:var(--text-dim)]">({comp.meaning})</span>
+              </p>
+            ))}
+          </div>
         </div>
-        <div>
-          <div className="mb-1 font-semibold text-slate-700">Contactability</div>
-          {contactComponents.map((key) => {
-            const component = explain.contactability?.[key];
-            if (!component) return null;
-            return (
-              <p key={key} className="text-slate-600">
-                <span className="font-medium text-slate-700">{componentLabel(key)}</span>{" "}
-                {component.points}/{component.max} · {component.observation} · {component.reason}
-              </p>
-            );
-          })}
+
+        {narrative.watchOuts.length > 0 && (
+          <div className="rounded-s border border-[color:var(--rule)] bg-[var(--surface)] p-2 text-[color:var(--urgent)]">
+            <div className="mb-1 font-semibold text-[color:var(--text)]">Watch out for</div>
+            <ul className="space-y-1">
+              {narrative.watchOuts.map((item, idx) => (
+                <li key={idx} className="text-xs">• {item}</li>
+              ))}
+            </ul>
+          </div>
+        )}
+
+        {narrative.notVerified.length > 0 && (
+          <div className="rounded-s border border-[color:var(--rule)] bg-[var(--surface)] p-2 text-[color:var(--text-dim)]">
+            <div className="mb-1 font-semibold text-[color:var(--text)]">What we couldn't verify</div>
+            <ul className="space-y-1">
+              {narrative.notVerified.map((item, idx) => (
+                <li key={idx} className="text-xs">• {item}</li>
+              ))}
+            </ul>
+          </div>
+        )}
+
+        <div className="rounded-s border border-[color:var(--rule)] bg-[var(--surface-2)] p-2">
+          <div className="font-semibold text-[color:var(--text)]">Next step</div>
+          <p className="text-[color:var(--text-dim)]">{narrative.nextStep}</p>
         </div>
       </div>
-      {evidence.length > 0 && (
-        <div className="mt-3">
-          <div className="mb-1 font-semibold text-slate-700">Verified evidence</div>
-          <ul className="space-y-1">
-            {evidence.map((tag) => (
-              <li key={tag.id} className="text-slate-600">
-                <span className="font-medium text-slate-700">{tag.id}</span> ({tag.points} pts):{" "}
-                “{tag.quote}”
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
     </details>
   );
 }
@@ -182,6 +244,7 @@ export function App() {
   const [selectedPlaceId, setSelectedPlaceId] = useState("");
   const [segmentIds, setSegmentIds] = useState<string[]>([]);
   const [includeDelivered, setIncludeDelivered] = useState(false);
+  const [runMode, setRunMode] = useState<"demo" | "full">("demo");
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [openRunId, setOpenRunId] = useState<string | null>(null);
@@ -339,6 +402,7 @@ export function App() {
           resolvedLabel: selectedCandidate.label,
           segmentIds,
           includePreviouslyDelivered: includeDelivered,
+          mode: runMode,
         }),
       });
       if (!response.ok) throw new Error(await readError(response));
@@ -579,112 +643,111 @@ export function App() {
 
   return (
     <div className="min-h-screen">
-      <header className="border-b border-slate-200 bg-white">
-        <div className="mx-auto flex max-w-5xl items-center justify-between px-6 py-4">
-          <div>
-            <h1 className="text-lg font-semibold tracking-tight">Kripa Leads</h1>
-            <p className="text-sm text-slate-500">Discovery and qualification console</p>
+      <nav className="navbar">
+        <div className="navbar-inner">
+          <a href="/" className="navbar-brand">
+            <span className="navbar-brand-mark">Kripa Leads</span>
+            <span className="navbar-brand-desc">Discovery & qualification</span>
+          </a>
+          <div className="navbar-actions">
+            {state.status === "ready" && (
+              <>
+                <div className="text-right text-sm hidden sm:block">
+                  <div className="font-medium text-[color:var(--text)]">{state.me.email}</div>
+                  <div className="text-xs uppercase tracking-wide text-[color:var(--text-dim)]">
+                    {state.me.mode === "dev" ? "local dev session" : "Cloudflare Access"}
+                  </div>
+                </div>
+              </>
+            )}
           </div>
-          {state.status === "ready" && (
-            <div className="text-right text-sm">
-              <div className="font-medium text-slate-700">{state.me.email}</div>
-              <div className="text-xs uppercase tracking-wide text-slate-400">
-                {state.me.mode === "dev" ? "local dev session" : "Cloudflare Access"}
-              </div>
-            </div>
-          )}
         </div>
-      </header>
+      </nav>
 
-      <main className="mx-auto max-w-5xl space-y-6 px-6 py-8">
+      <main className="wrap space-y-6 py-8">
         {state.status === "loading" && (
-          <p className="text-sm text-slate-500">Loading configuration...</p>
+          <div className="space-y-4">
+            <div className="skeleton skeleton-title"></div>
+            <div className="skeleton skeleton-text" style={{ width: "40%" }}></div>
+            <div className="skeleton skeleton-text" style={{ width: "70%" }}></div>
+            <div className="skeleton skeleton-text" style={{ width: "55%" }}></div>
+          </div>
         )}
 
         {state.status === "error" && (
-          <div className="rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-800">
-            {state.message}
-          </div>
+          <div className="msg msg-error">{state.message}</div>
         )}
 
         {state.status === "ready" && (
           <>
             {state.settings.provisional && (
-              <div className="rounded-lg border border-amber-300 bg-amber-50 p-4">
-                <div className="text-sm font-semibold text-amber-900">
-                  Provisional configuration
-                </div>
-                <p className="mt-1 text-sm text-amber-800">
+              <div className="msg msg-warn">
+                <div className="text-sm font-semibold">Provisional configuration</div>
+                <p className="mt-1 text-sm">
                   {state.settings.provisionalReason ??
                     "Weights, floor, and retention are pending Kripa's approval."}
                 </p>
               </div>
             )}
 
-            {message && (
-              <div className="rounded-lg border border-slate-200 bg-white p-4 text-sm text-slate-700">
-                {message}
-              </div>
-            )}
+            {message && <div className="msg msg-info">{message}</div>}
 
             {state.settings.approved && (
-              <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-800">
-                Configuration approved.
-              </div>
+              <div className="msg msg-ok">Configuration approved.</div>
             )}
 
             <section className="grid gap-4 sm:grid-cols-3">
-              <div className="rounded-lg border border-slate-200 bg-white p-4">
-                <div className="text-xs uppercase tracking-wide text-slate-400">
+              <div className="card p-4">
+                <div className="text-xs uppercase tracking-wide text-[color:var(--text-dim)]">
                   Config version
                 </div>
                 <div className="mt-1 text-2xl font-semibold">
                   {state.settings.configVersion}
                 </div>
               </div>
-              <div className="rounded-lg border border-slate-200 bg-white p-4">
-                <div className="text-xs uppercase tracking-wide text-slate-400">
+              <div className="card p-4">
+                <div className="text-xs uppercase tracking-wide text-[color:var(--text-dim)]">
                   Enabled segments
                 </div>
                 <div className="mt-1 text-2xl font-semibold">{enabledSegments.length}</div>
               </div>
-              <div className="rounded-lg border border-slate-200 bg-white p-4">
-                <div className="text-xs uppercase tracking-wide text-slate-400">Daily budget</div>
+              <div className="card p-4">
+                <div className="text-xs uppercase tracking-wide text-[color:var(--text-dim)]">Daily budget</div>
                 <div className="mt-1 text-2xl font-semibold">
                   {state.settings.discovery.dailyCreditBudget}
                 </div>
               </div>
             </section>
 
-            <section className="rounded-lg border border-slate-200 bg-white">
-              <div className="border-b border-slate-200 px-4 py-3">
-                <h2 className="text-sm font-semibold text-slate-700">Plan a run</h2>
+            <section className="card">
+              <div className="border-b border-[color:var(--rule)] px-4 py-3">
+                <h2 className="text-sm font-semibold text-[color:var(--text)]">Plan a run</h2>
               </div>
               <div className="space-y-4 p-4">
                 <div className="flex flex-wrap items-end gap-2">
                   <label className="min-w-64 flex-1 text-sm">
-                    <span className="mb-1 block font-medium text-slate-700">Area</span>
+                    <span className="mb-1 block font-medium text-[color:var(--text)]">Area</span>
                     <input
                       value={area}
                       onChange={(event) => setArea(event.target.value)}
                       placeholder="Chennai"
-                      className="w-full rounded border border-slate-300 px-3 py-2 text-sm outline-none focus:border-slate-500"
+                      className="input"
                     />
                   </label>
                   <label className="w-28 text-sm">
-                    <span className="mb-1 block font-medium text-slate-700">Country</span>
+                    <span className="mb-1 block font-medium text-[color:var(--text)]">Country</span>
                     <input
                       value={countryCode}
                       onChange={(event) => setCountryCode(event.target.value.toLowerCase())}
                       maxLength={2}
-                      className="w-full rounded border border-slate-300 px-3 py-2 text-sm uppercase outline-none focus:border-slate-500"
+                      className="input uppercase"
                     />
                   </label>
                   <button
                     type="button"
                     onClick={() => void geocode()}
                     disabled={busy || area.trim().length < 2}
-                    className="rounded bg-slate-900 px-3 py-2 text-sm font-medium text-white disabled:opacity-40"
+                    className="btn btn-ghost"
                   >
                     Find area
                   </button>
@@ -692,13 +755,13 @@ export function App() {
 
                 {candidates.length > 0 && (
                   <div className="space-y-2">
-                    <div className="text-xs uppercase tracking-wide text-slate-400">
+                    <div className="text-xs uppercase tracking-wide text-[color:var(--text-dim)]">
                       Resolved candidates
                     </div>
                     {candidates.map((candidate) => (
                       <label
                         key={candidate.placeId}
-                        className="flex cursor-pointer items-start gap-2 rounded border border-slate-200 p-2 text-sm"
+                        className="flex cursor-pointer items-start gap-2 rounded-s border border-[color:var(--rule)] p-2 text-sm"
                       >
                         <input
                           type="radio"
@@ -709,7 +772,7 @@ export function App() {
                         />
                         <span>
                           <span className="font-medium">{candidate.label}</span>
-                          <span className="ml-2 text-xs text-slate-500">
+                          <span className="ml-2 text-xs text-[color:var(--text-dim)]">
                             {candidate.resultType ?? "place"}
                             {candidate.confidence !== null
                               ? ` · ${Math.round(candidate.confidence * 100)}%`
@@ -722,7 +785,7 @@ export function App() {
                 )}
 
                 <div>
-                  <div className="mb-1 text-xs uppercase tracking-wide text-slate-400">
+                  <div className="mb-1 text-xs uppercase tracking-wide text-[color:var(--text-dim)]">
                     Segments
                   </div>
                   <div className="flex flex-wrap gap-3">
@@ -739,7 +802,7 @@ export function App() {
                   </div>
                 </div>
 
-                <label className="flex items-center gap-2 text-sm text-slate-700">
+                <label className="flex items-center gap-2 text-sm text-[color:var(--text)]">
                   <input
                     type="checkbox"
                     checked={includeDelivered}
@@ -748,8 +811,47 @@ export function App() {
                   Include companies already delivered
                 </label>
 
+                <div className="mt-3 border border-[color:var(--rule)] rounded-s p-3">
+                  <div className="text-xs uppercase tracking-wide text-[color:var(--text-dim)] mb-2">
+                    Run mode
+                  </div>
+                  <div className="flex gap-2">
+                    <label className="flex items-center gap-2 text-sm cursor-pointer select-none">
+                      <input
+                        type="radio"
+                        name="runMode"
+                        checked={runMode === "demo"}
+                        onChange={() => setRunMode("demo")}
+                        className="form-radio"
+                      />
+                      Demo (free tier)
+                    </label>
+                    <label
+                      className={`flex items-center gap-2 text-sm cursor-pointer select-none ${state.settings.demo?.enabled ? "opacity-50 pointer-events-none" : ""}`}
+                      title={
+                        state.settings.demo?.enabled
+                          ? "Full-tier runs require Workers Paid. Keep Demo for the free plan."
+                          : undefined
+                      }
+                    >
+                      <input
+                        type="radio"
+                        name="runMode"
+                        checked={runMode === "full"}
+                        onChange={() => setRunMode("full")}
+                        disabled={state.settings.demo?.enabled}
+                        className="form-radio"
+                      />
+                      Full (production)
+                    </label>
+                  </div>
+                  <p className="text-[color:var(--text-dim)] text-xs mt-1">
+                    Demo runs are capped to stay within the Workers Free subrequest limit.
+                  </p>
+                </div>
+
                 {estimate && extractionEstimate && (
-                  <p className="text-sm text-slate-600">
+                  <p className="text-sm text-[color:var(--text-dim)]">
                     Up to <span className="font-semibold">{estimate.total}</span> credits for{" "}
                     {categories.length} categories, {state.settings.discovery.maxResultsPerCategory}{" "}
                     results each. Model calls are capped at ~{extractionEstimate.tokens.toLocaleString()}{" "}
@@ -760,7 +862,7 @@ export function App() {
                 )}
 
                 {expectedRaw != null && (
-                  <p className="text-sm text-slate-600">
+                  <p className="text-sm text-[color:var(--text-dim)]">
                     At observed yields ({state.settings.planYields.observedRuns} run{sRuns} /{" "}
                     {state.settings.planYields.observedCities} city{sCities}), a target of 100 valid
                     prospects needs ~{expectedRaw} raw and yields ~{expectedEnriched} enriched, ~
@@ -772,36 +874,40 @@ export function App() {
                   type="button"
                   onClick={() => void createPlan()}
                   disabled={busy || !selectedCandidate || segmentIds.length === 0}
-                  className="rounded bg-emerald-700 px-3 py-2 text-sm font-medium text-white disabled:opacity-40"
+                  className="btn btn-gold"
                 >
                   Create plan
                 </button>
               </div>
             </section>
 
-            <section className="rounded-lg border border-slate-200 bg-white">
-              <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
-                <h2 className="text-sm font-semibold text-slate-700">Runs</h2>
+            <section className="card">
+              <div className="flex items-center justify-between border-b border-[color:var(--rule)] px-4 py-3">
+                <h2 className="text-sm font-semibold text-[color:var(--text)]">Runs</h2>
                 <button
                   type="button"
                   onClick={() => void refreshRuns()}
-                  className="text-xs font-medium text-slate-500 hover:text-slate-800"
+                  className="text-xs font-medium text-[color:var(--text-dim)] hover:text-[color:var(--text)]"
                 >
                   Refresh
                 </button>
               </div>
               {runs.length === 0 ? (
-                <p className="px-4 py-6 text-sm text-slate-500">
-                  No runs yet. Resolve an area, choose segments, and create a plan.
-                </p>
+                <div className="empty-state">
+                  <div className="empty-state-title">No runs yet</div>
+                  <p className="empty-state-body">
+                    Resolve an area, choose segments, and create a plan to start
+                    discovering businesses.
+                  </p>
+                </div>
               ) : (
-                <ul className="divide-y divide-slate-100">
+                <ul className="divide-y divide-[color:var(--rule)]">
                   {runs.map((run) => (
                     <li key={run.id} className="px-4 py-3">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div>
                           <div className="text-sm font-medium">{run.areaText}</div>
-                          <div className="text-xs text-slate-500">
+                          <div className="text-xs text-[color:var(--text-dim)]">
                             {run.resolvedLabel ?? "unresolved"} ·{" "}
                             {new Date(run.createdAt).toLocaleString()}
                           </div>
@@ -812,12 +918,21 @@ export function App() {
                           >
                             {run.status}
                           </span>
+                          <span
+                            className={`rounded-full px-2 py-0.5 text-xs font-medium border border-[color:var(--rule)] ${
+                              run.mode === "demo"
+                                ? "bg-[color:var(--surface-2)] text-[color:var(--text-dim)]"
+                                : "bg-[color:var(--brand)] text-[color:var(--brand-ink)]"
+                            }`}
+                          >
+                            {run.mode}
+                          </span>
                           {run.status === "planned" && (
                             <button
                               type="button"
                               onClick={() => void startRun(run.id)}
                               disabled={busy}
-                              className="rounded bg-slate-900 px-2.5 py-1 text-xs font-medium text-white disabled:opacity-40"
+                                className="btn btn-brand btn-sm"
                             >
                               Start
                             </button>
@@ -827,7 +942,7 @@ export function App() {
                                 type="button"
                                 onClick={() => void handleExport(run.id)}
                                 disabled={busy || !state.settings.exports.enabled}
-                                className="rounded bg-slate-900 px-2.5 py-1 text-xs font-medium text-white disabled:opacity-40"
+                              className="btn btn-brand btn-sm"
                                 title={
                                   !state.settings.exports.enabled
                                     ? "Exports disabled pending Kripa sign-off"
@@ -839,54 +954,53 @@ export function App() {
                             )}
                         </div>
                       </div>
-                      <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-500">
-                        <span>raw {run.counts.raw}</span>
-                        <span>valid {run.counts.valid}</span>
-                        <span>enriched {run.counts.enriched}</span>
-                        <span>pages {run.counts.pagesFetched}</span>
-                        <span>scored {run.counts.scored}</span>
-                        {run.counts.belowFloor > 0 && (
-                          <span>below floor {run.counts.belowFloor}</span>
-                        )}
-                        {run.counts.notScored > 0 && (
-                          <span>not scored {run.counts.notScored}</span>
-                        )}
-                        {run.counts.qualified > 0 && (
-                          <span className="text-emerald-700">
-                            qualified {run.counts.qualified}
-                          </span>
-                        )}
-                        {run.counts.rejected > 0 && (
-                          <span className="text-red-600">rejected {run.counts.rejected}</span>
-                        )}
-                        {run.counts.enrichmentFailures > 0 && (
-                          <span className="text-red-600">
-                            site failures {run.counts.enrichmentFailures}
-                          </span>
-                        )}
-                        {run.counts.skippedNoWebsite > 0 && (
-                          <span>no website {run.counts.skippedNoWebsite}</span>
-                        )}
-                        {run.counts.extractionFailures > 0 && (
-                          <span className="text-red-600">
-                            extraction failures {run.counts.extractionFailures}
-                          </span>
-                        )}
-                        {run.counts.quoteFailures > 0 && (
-                          <span className="text-amber-700">
-                            quote failures {run.counts.quoteFailures}/{run.counts.quoteChecks}
-                          </span>
-                        )}
-                        <span>tokens {run.counts.tokensUsed}</span>
-                        <span>delivered dropped {run.counts.droppedDelivered}</span>
-                        <span>credits {run.counts.creditsUsed}</span>
-                        <span>segments {run.segmentIds.join(", ")}</span>
+                      <div className="mt-3 rounded-s border border-[color:var(--rule)] bg-[var(--surface-2)] p-3 text-xs">
+                        <div className="font-semibold text-[color:var(--text)] mb-2">What happened in this run</div>
+                        <div className="grid gap-2 sm:grid-cols-2 md:grid-cols-4 text-[color:var(--text-dim)]">
+                          <span>raw <span className="font-medium text-[color:var(--text)]">{run.counts.raw}</span></span>
+                          <span>valid <span className="font-medium text-[color:var(--text)]">{run.counts.valid}</span></span>
+                          <span>enriched <span className="font-medium text-[color:var(--text)]">{run.counts.enriched}</span></span>
+                          <span>pages <span className="font-medium text-[color:var(--text)]">{run.counts.pagesFetched}</span></span>
+                          <span>scored <span className="font-medium text-[color:var(--text)]">{run.counts.scored}</span></span>
+                          <span>below floor <span className="font-medium text-[color:var(--text)]">{run.counts.belowFloor}</span></span>
+                          <span>not scored <span className="font-medium text-[color:var(--text)]">{run.counts.notScored}</span></span>
+                          <span>qualified <span className="font-medium text-[color:var(--text)]">{run.counts.qualified}</span></span>
+                          <span>rejected <span className="font-medium text-[color:var(--text)]">{run.counts.rejected}</span></span>
+                          <span>site failures <span className="font-medium text-[color:var(--text)]">{run.counts.enrichmentFailures}</span></span>
+                          <span>no website <span className="font-medium text-[color:var(--text)]">{run.counts.skippedNoWebsite}</span></span>
+                          <span>extraction failures <span className="font-medium text-[color:var(--text)]">{run.counts.extractionFailures}</span></span>
+                          <span>quote failures <span className="font-medium text-[color:var(--text)]">{run.counts.quoteFailures}/{run.counts.quoteChecks}</span></span>
+                          <span>tokens <span className="font-medium text-[color:var(--text)]">{run.counts.tokensUsed}</span></span>
+                          <span>credits <span className="font-medium text-[color:var(--text)]">{run.counts.creditsUsed}</span></span>
+                        </div>
+                        {run.counts.notScored > 0 ? (
+                          <div className="mt-3 pt-3 border-t border-[color:var(--rule)]">
+                            <div className="font-medium text-[color:var(--text)] mb-1">Why not scored ({run.counts.notScored})</div>
+                            <div className="flex flex-wrap gap-2 text-[color:var(--text-dim)]">
+                              {notScoredBreakdown(run).map((item) => (
+                                <span key={item.reason} className="rounded-s bg-[var(--surface)] px-2 py-0.5">
+                                  {item.label}: <span className="font-medium text-[color:var(--text)]">{item.count}</span>
+                                </span>
+                              ))}
+                            </div>
+                          </div>
+                        ) : null}
+                        {run.counts.extractionFailures > 0 ? (
+                          <div className="mt-3 p-2 rounded-s bg-[color:var(--warn)]/10 border border-[color:var(--warn)]/30">
+                            <div className="font-medium text-[color:var(--warn)]">
+                              {run.counts.extractionFailures} AI reading failures — likely a temporary service limit.
+                            </div>
+                            <div className="text-[color:var(--text-dim)] text-xs mt-1">
+                              These prospects were not scored due to a service limit. They can be retried once the limit resets.
+                            </div>
+                          </div>
+                        ) : null}
                       </div>
                       {hasReviewableProspects(run) && (
                         <button
                           type="button"
                           onClick={() => void toggleProspects(run.id)}
-                          className="mt-2 rounded border border-slate-300 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                          className="btn btn-ghost btn-sm mt-2"
                         >
                           {openRunId === run.id ? "Hide review" : "Review prospects"}
                         </button>
@@ -901,14 +1015,14 @@ export function App() {
                                 onClick={() => setReviewStatus(value)}
                                 className={
                                   reviewStatus === value
-                                    ? "rounded-full bg-slate-900 px-2.5 py-1 text-xs font-medium text-white"
-                                    : "rounded-full border border-slate-300 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                                    ? "btn btn-brand btn-sm"
+                                    : "btn btn-ghost btn-sm"
                                 }
                               >
                                 {label}
                               </button>
                             ))}
-                            <label className="ml-auto flex items-center gap-2 text-xs text-slate-600">
+                            <label className="ml-auto flex items-center gap-2 text-xs text-[color:var(--text-dim)]">
                               <input
                                 type="checkbox"
                                 checked={reviewManual}
@@ -919,12 +1033,20 @@ export function App() {
                           </div>
 
                           {prospectsLoading === run.id && (
-                            <p className="text-xs text-slate-500">Loading prospects...</p>
+                            <div className="space-y-3">
+                              <div className="skeleton skeleton-title"></div>
+                              <div className="skeleton skeleton-text" style={{ width: "60%" }}></div>
+                              <div className="skeleton skeleton-text" style={{ width: "45%" }}></div>
+                              <div className="skeleton skeleton-text" style={{ width: "70%" }}></div>
+                            </div>
                           )}
                           {prospectsByRun[run.id]?.length === 0 && (
-                            <p className="text-xs text-slate-500">
-                              No prospects match this filter.
-                            </p>
+                            <div className="empty-state" style={{ padding: "clamp(32px, 6vw, 56px) var(--gut)" }}>
+                              <div className="empty-state-title">No prospects match this filter</div>
+                              <p className="empty-state-body">
+                                Try a different status filter or turn on "Needs manual research" to see more.
+                              </p>
+                            </div>
                           )}
 
                           {prospectsByRun[run.id]?.map((prospect) => {
@@ -932,15 +1054,19 @@ export function App() {
                             const events = (eventsByRun[run.id] ?? []).filter(
                               (event) => event.prospectId === prospect.id,
                             );
+                            const notScoredText =
+                              prospect.status === "not_scored" && prospect.scoreExplain
+                                ? `${(prospect.scoreExplain as { reason?: string; detail?: string }).reason ?? "Cannot assess fit"}${(prospect.scoreExplain as { reason?: string; detail?: string }).detail ? ` — ${(prospect.scoreExplain as { reason?: string; detail?: string }).detail}` : ""}`
+                                : null;
                             return (
                               <div
                                 key={prospect.id}
-                                className="rounded border border-slate-200 p-3"
+                                className="card p-3"
                               >
                                 <div className="flex flex-wrap items-start justify-between gap-2">
                                   <div>
                                     <div className="text-sm font-medium">{prospect.name}</div>
-                                    <div className="text-xs text-slate-500">
+                                    <div className="text-xs text-[color:var(--text-dim)]">
                                       {prospect.website ? (
                                         <a
                                           href={prospect.website}
@@ -955,7 +1081,7 @@ export function App() {
                                       )}
                                       {prospect.city ? ` · ${prospect.city}` : ""}
                                     </div>
-                                    <div className="mt-1 text-xs text-slate-500">
+                                    <div className="mt-1 text-xs text-[color:var(--text-dim)]">
                                       {prospect.phone ? `phone ${prospect.phone}` : "no phone"} ·{" "}
                                       {prospect.email ? `email ${prospect.email}` : "no email"}
                                     </div>
@@ -966,17 +1092,15 @@ export function App() {
                                     >
                                       {prospect.status}
                                     </span>
-                                    <span className="rounded-full bg-emerald-100 px-2 py-0.5 font-medium text-emerald-800">
+                                    <span className="chip chip-ok">
                                       fit {prospect.fitScore ?? "—"} {prospect.fitBand ?? ""}
                                     </span>
-                                    <span className="rounded-full bg-sky-100 px-2 py-0.5 font-medium text-sky-800">
+                                    <span className="chip chip-brand">
                                       contact {prospect.contactabilityScore ?? "—"}{" "}
                                       {prospect.contactabilityBand ?? ""}
                                     </span>
                                     {prospect.needsManualContactResearch && (
-                                      <span className="rounded-full bg-amber-100 px-2 py-0.5 font-medium text-amber-800">
-                                        manual research
-                                      </span>
+                                      <span className="chip chip-warn">manual research</span>
                                     )}
                                   </div>
                                 </div>
@@ -985,7 +1109,7 @@ export function App() {
                                   <button
                                     type="button"
                                     onClick={() => startEdit(prospect)}
-                                    className="rounded border border-slate-300 px-2 py-1 font-medium text-slate-700 hover:bg-slate-50"
+                                    className="btn btn-ghost btn-sm"
                                   >
                                     Edit contact
                                   </button>
@@ -995,7 +1119,7 @@ export function App() {
                                       onClick={() =>
                                         void reviewProspect(run.id, prospect, "approve")
                                       }
-                                      className="rounded bg-emerald-700 px-2 py-1 font-medium text-white hover:bg-emerald-800"
+                                      className="btn btn-gold btn-sm"
                                     >
                                       Approve
                                     </button>
@@ -1006,7 +1130,7 @@ export function App() {
                                       onClick={() =>
                                         void reviewProspect(run.id, prospect, "reject")
                                       }
-                                      className="rounded bg-red-700 px-2 py-1 font-medium text-white hover:bg-red-800"
+                                      className="btn btn-danger btn-sm"
                                     >
                                       Reject
                                     </button>
@@ -1018,7 +1142,7 @@ export function App() {
                                       onClick={() =>
                                         void reviewProspect(run.id, prospect, "reset")
                                       }
-                                      className="rounded border border-slate-300 px-2 py-1 font-medium text-slate-700 hover:bg-slate-50"
+                                      className="btn btn-ghost btn-sm"
                                     >
                                       Reset
                                     </button>
@@ -1026,7 +1150,7 @@ export function App() {
                                   <button
                                     type="button"
                                     onClick={() => void toggleManualResearch(run.id, prospect)}
-                                    className="rounded border border-slate-300 px-2 py-1 font-medium text-slate-700 hover:bg-slate-50"
+                                    className="btn btn-ghost btn-sm"
                                   >
                                     {prospect.needsManualContactResearch
                                       ? "Clear research flag"
@@ -1035,7 +1159,7 @@ export function App() {
                                   <button
                                     type="button"
                                     onClick={() => void toggleHistory(run.id, prospect.id)}
-                                    className="rounded border border-slate-300 px-2 py-1 font-medium text-slate-700 hover:bg-slate-50"
+                                    className="btn btn-ghost btn-sm"
                                   >
                                     {historyProspectId === prospect.id
                                       ? "Hide history"
@@ -1046,7 +1170,7 @@ export function App() {
                                 {editing && (
                                   <div className="mt-2 grid gap-2 sm:grid-cols-3">
                                     <label className="text-xs">
-                                      <span className="mb-1 block font-medium text-slate-700">
+                                      <span className="mb-1 block font-medium text-[color:var(--text)]">
                                         Phone
                                       </span>
                                       <input
@@ -1057,11 +1181,11 @@ export function App() {
                                             phone: event.target.value,
                                           }))
                                         }
-                                        className="w-full rounded border border-slate-300 px-2 py-1 text-sm outline-none focus:border-slate-500"
+                                        className="input input-sm"
                                       />
                                     </label>
                                     <label className="text-xs">
-                                      <span className="mb-1 block font-medium text-slate-700">
+                                      <span className="mb-1 block font-medium text-[color:var(--text)]">
                                         Email
                                       </span>
                                       <input
@@ -1072,11 +1196,11 @@ export function App() {
                                             email: event.target.value,
                                           }))
                                         }
-                                        className="w-full rounded border border-slate-300 px-2 py-1 text-sm outline-none focus:border-slate-500"
+                                        className="input input-sm"
                                       />
                                     </label>
                                     <label className="text-xs">
-                                      <span className="mb-1 block font-medium text-slate-700">
+                                      <span className="mb-1 block font-medium text-[color:var(--text)]">
                                         Website
                                       </span>
                                       <input
@@ -1087,21 +1211,21 @@ export function App() {
                                             website: event.target.value,
                                           }))
                                         }
-                                        className="w-full rounded border border-slate-300 px-2 py-1 text-sm outline-none focus:border-slate-500"
+                                        className="input input-sm"
                                       />
                                     </label>
                                     <div className="flex gap-2 sm:col-span-3">
                                       <button
                                         type="button"
                                         onClick={() => void saveContact(run.id, prospect)}
-                                        className="rounded bg-slate-900 px-2.5 py-1 text-xs font-medium text-white"
+                                        className="btn btn-brand btn-sm"
                                       >
                                         Save contact
                                       </button>
                                       <button
                                         type="button"
                                         onClick={() => setEditingId(null)}
-                                        className="rounded border border-slate-300 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                                        className="btn btn-ghost btn-sm"
                                       >
                                         Cancel
                                       </button>
@@ -1109,20 +1233,25 @@ export function App() {
                                   </div>
                                 )}
 
-                                <ExplainPanel prospect={prospect} />
+                                {notScoredText && (
+                                  <p className="mt-2 text-[color:var(--text-dim)]">{notScoredText}</p>
+                                )}
+                                {prospect.status !== "not_scored" && (
+                                  <ExplainPanel prospect={prospect} settings={state.settings} />
+                                )}
 
                                 {historyProspectId === prospect.id && (
-                                  <div className="mt-2 rounded border border-slate-200 bg-white p-2 text-xs">
-                                    <div className="mb-1 font-semibold text-slate-700">
+                                  <div className="mt-2 rounded-s border border-[color:var(--rule)] bg-[var(--surface)] p-2 text-xs">
+                                    <div className="mb-1 font-semibold text-[color:var(--text)]">
                                       History
                                     </div>
                                     {events.length === 0 ? (
-                                      <p className="text-slate-500">No events recorded.</p>
+                                      <p className="text-[color:var(--text-dim)]">No events recorded.</p>
                                     ) : (
                                       <ul className="space-y-1">
                                         {events.map((event) => (
-                                          <li key={event.id} className="text-slate-600">
-                                            <span className="font-medium text-slate-700">
+                                          <li key={event.id} className="text-[color:var(--text-dim)]">
+                                            <span className="font-medium text-[color:var(--text)]">
                                               {event.eventType}
                                             </span>{" "}
                                             {new Date(event.createdAt).toLocaleString()}
@@ -1144,21 +1273,21 @@ export function App() {
               )}
             </section>
 
-            <section className="rounded-lg border border-slate-200 bg-white">
-              <div className="border-b border-slate-200 px-4 py-3">
-                <h2 className="text-sm font-semibold text-slate-700">Segments</h2>
+            <section className="card">
+              <div className="border-b border-[color:var(--rule)] px-4 py-3">
+                <h2 className="text-sm font-semibold text-[color:var(--text)]">Segments</h2>
               </div>
-              <ul className="divide-y divide-slate-100">
+              <ul className="divide-y divide-[color:var(--rule)]">
                 {state.settings.segments.map((segment) => (
                   <li key={segment.id} className="flex items-start justify-between gap-4 px-4 py-3">
                     <div>
                       <div className="text-sm font-medium">{segment.label}</div>
-                      <div className="text-xs text-slate-500">{segment.buyer}</div>
+                      <div className="text-xs text-[color:var(--text-dim)]">{segment.buyer}</div>
                       <div className="mt-1 flex flex-wrap gap-1">
                         {segment.categories.map((category) => (
                           <span
                             key={category}
-                            className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[11px] text-slate-600"
+                            className="rounded bg-[var(--surface-2)] px-1.5 py-0.5 font-mono text-[11px] text-[color:var(--text-dim)]"
                           >
                             {category}
                           </span>
@@ -1166,11 +1295,7 @@ export function App() {
                       </div>
                     </div>
                     <span
-                      className={
-                        segment.enabled
-                          ? "rounded-full bg-emerald-100 px-2 py-0.5 text-xs font-medium text-emerald-800"
-                          : "rounded-full bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-500"
-                      }
+                      className={segment.enabled ? "chip chip-ok" : "chip chip-neutral"}
                     >
                       {segment.enabled ? "enabled" : "disabled"}
                     </span>

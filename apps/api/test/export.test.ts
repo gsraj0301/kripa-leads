@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { buildExportWorkbook, exportFilename } from "../../web/src/export";
 import * as XLSX from "@e965/xlsx";
 import type { Prospect, Run, Settings } from "@kripa/shared";
+import { DEMO_DEFAULTS } from "@kripa/shared";
 
 function makeRun(area = "Chennai"): Run {
   return {
@@ -11,6 +12,7 @@ function makeRun(area = "Chennai"): Run {
     resolvedLabel: "Chennai, TN, India",
     segmentIds: ["msme"],
     includePreviouslyDelivered: false,
+    mode: "demo",
     plan: {},
     segmentsSnapshot: { segments: [] },
     scoringSnapshot: {},
@@ -42,6 +44,7 @@ function makeRun(area = "Chennai"): Run {
       countChecks: 0,
       enrichmentFailureReasons: {},
       droppedDelivered: 0,
+      droppedSuppressed: 0,
       enterpriseExcluded: 0,
       invalid: 0,
       duplicatePlaceIds: 0,
@@ -113,6 +116,11 @@ function makeSettings(): Settings {
       observedRuns: 1,
       observedCities: 1,
     },
+    narrative: {
+      fitBandLabels: { below_floor: "Below the bar", low: "Worth a look", medium: "Good fit", high: "Strong fit" },
+      contactabilityBandLabels: { none: "No usable contact", low: "Hard to reach", medium: "Reachable", high: "Easy to reach" },
+    },
+    demo: DEMO_DEFAULTS,
     configVersion: 1,
     approved: false,
     provisional: true,

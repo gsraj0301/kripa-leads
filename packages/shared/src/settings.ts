@@ -36,20 +36,21 @@ export const ENTERPRISE_FILTER_DEFAULTS: EnterpriseFilter = {
 };
 
 export const DiscoveryConfigSchema = z.object({
-  maxResultsPerCategory: z.number().int().min(1).max(500),
-  minIntervalMs: z.number().int().min(0).max(5_000),
-  dailyCreditBudget: z.number().int().positive(),
+  maxResultsPerCategory: z.number().int().min(1).max(500).default(120),
+  minIntervalMs: z.number().int().min(0).max(5_000).default(300),
+  dailyCreditBudget: z.number().int().positive().default(3_000),
   defaultCountryCode: z
     .string()
     .regex(/^[a-z]{2}$/, "Use a lowercase ISO country code")
-    .nullable(),
+    .nullable()
+    .default("in"),
   enterpriseFilter: EnterpriseFilterSchema.default(ENTERPRISE_FILTER_DEFAULTS),
 });
 
 export type DiscoveryConfig = z.infer<typeof DiscoveryConfigSchema>;
 
 export const DISCOVERY_DEFAULTS: DiscoveryConfig = {
-  maxResultsPerCategory: 500,
+  maxResultsPerCategory: 120,
   minIntervalMs: 300,
   dailyCreditBudget: 3_000,
   defaultCountryCode: "in",
@@ -151,6 +152,30 @@ export const EXTRACTION_DEFAULTS: ExtractionConfig = {
   estimatedTokensPerProspect: 1_300,
 };
 
+export const DemoConfigSchema = z.object({
+  enabled: z.boolean().default(true),
+  maxCategories: z.number().int().min(1).max(10),
+  maxPlaceDetails: z.number().int().min(1).max(50),
+  maxWebsites: z.number().int().min(1).max(20),
+  maxExtractions: z.number().int().min(1).max(20),
+  maxPagesPerProspect: z.number().int().min(1).max(5),
+  maxRedirects: z.number().int().min(0).max(5),
+  externalSubrequestBudget: z.number().int().min(10).max(100),
+});
+
+export type DemoConfig = z.infer<typeof DemoConfigSchema>;
+
+export const DEMO_DEFAULTS: DemoConfig = {
+  enabled: true,
+  maxCategories: 1,
+  maxPlaceDetails: 4,
+  maxWebsites: 3,
+  maxExtractions: 3,
+  maxPagesPerProspect: 1,
+  maxRedirects: 1,
+  externalSubrequestBudget: 40,
+};
+
 export const ScoreThresholdsSchema = z.object({
   low: z.number().int().min(0).max(100),
   medium: z.number().int().min(0).max(100),
@@ -210,6 +235,52 @@ export type ExportConfig = z.infer<typeof ExportConfigSchema>;
 
 export const EXPORT_DEFAULTS: ExportConfig = {
   enabled: false,
+};
+
+export const BandLabelsSchema = z.object({
+  below_floor: z.string().optional(),
+  low: z.string(),
+  medium: z.string(),
+  high: z.string(),
+});
+
+export const ContactabilityBandLabelsSchema = z.object({
+  none: z.string().optional(),
+  low: z.string(),
+  medium: z.string(),
+  high: z.string(),
+});
+
+export const NarrativeConfigSchema = z.object({
+  fitBandLabels: BandLabelsSchema.default({
+    below_floor: "Below the bar",
+    low: "Worth a look",
+    medium: "Good fit",
+    high: "Strong fit",
+  }),
+  contactabilityBandLabels: ContactabilityBandLabelsSchema.default({
+    none: "No usable contact",
+    low: "Hard to reach",
+    medium: "Reachable",
+    high: "Easy to reach",
+  }),
+});
+
+export type NarrativeConfig = z.infer<typeof NarrativeConfigSchema>;
+
+export const NARRATIVE_DEFAULTS: NarrativeConfig = {
+  fitBandLabels: {
+    below_floor: "Below the bar",
+    low: "Worth a look",
+    medium: "Good fit",
+    high: "Strong fit",
+  },
+  contactabilityBandLabels: {
+    none: "No usable contact",
+    low: "Hard to reach",
+    medium: "Reachable",
+    high: "Easy to reach",
+  },
 };
 
 export const PlanYieldsSchema = z.object({
@@ -453,6 +524,8 @@ export const SettingsConfigSchema = z
     scoring: ScoringConfigSchema.default(SCORING_DEFAULTS),
     exports: ExportConfigSchema.default(EXPORT_DEFAULTS),
     planYields: PlanYieldsSchema.default(PLAN_YIELDS_DEFAULTS),
+    narrative: NarrativeConfigSchema.default(NARRATIVE_DEFAULTS),
+    demo: DemoConfigSchema.default(DEMO_DEFAULTS),
   })
   .superRefine((config, ctx) => {
     const ids = new Set<string>();
@@ -573,6 +646,31 @@ export const DEFAULT_SETTINGS_CONFIG: SettingsConfig = {
         hiring_team:
           "A team, careers page, hiring, employee headcount, or staff page is mentioned.",
       },
+      tagLabels: {
+        gst_registered: "GST registered",
+        multi_outlet: "Multiple outlets",
+        distribution_network: "Distribution network",
+        manufacturing: "Manufacturing",
+        export_import: "Export/import",
+        hiring_team: "Hiring/growing team",
+      },
+      tagBenefits: {
+        gst_registered: "GST-registered businesses usually need ongoing filing and reconciliation.",
+        multi_outlet: "Multiple outlets increase the need for consolidated books and compliance.",
+        distribution_network: "A dealer/distributor network adds GST, TDS, and reconciliation complexity.",
+        manufacturing: "Manufacturing businesses need inventory, payroll, and cost accounting support.",
+        export_import: "Imports/exports bring foreign-exchange, customs, and GST-refund work.",
+        hiring_team: "A growing team usually means payroll and statutory compliance work.",
+      },
+      tagStrength: {
+        gst_registered: "strong",
+        multi_outlet: "weak",
+        distribution_network: "strong",
+        manufacturing: "strong",
+        export_import: "weak",
+        hiring_team: "weak",
+      },
+      pageRestrictedTags: ["multi_outlet", "distribution_network", "hiring_team"],
       soloPolicy: "off",
       soloCap: 50,
       fitFloor: 40,
@@ -600,6 +698,31 @@ export const DEFAULT_SETTINGS_CONFIG: SettingsConfig = {
         virtual_cfo: "Virtual CFO, outsourced CFO, or financial advisory services are offered.",
         team_page: "A team, partners, leadership, or people page or section is present.",
       },
+      tagLabels: {
+        bookkeeping: "Bookkeeping services",
+        gst_services: "GST services",
+        roc_services: "ROC/compliance services",
+        payroll_services: "Payroll services",
+        virtual_cfo: "Virtual CFO",
+        team_page: "Team/partners page",
+      },
+      tagBenefits: {
+        bookkeeping: "Firms offering bookkeeping often need white-label support for overflow.",
+        gst_services: "GST service providers need specialized compliance capacity.",
+        roc_services: "ROC filings require timely, expert handling.",
+        payroll_services: "Payroll clients need reliable, compliant processing.",
+        virtual_cfo: "Virtual CFOs need deep accounting and advisory backup.",
+        team_page: "A visible team signals capacity for partnership.",
+      },
+      tagStrength: {
+        bookkeeping: "strong",
+        gst_services: "strong",
+        roc_services: "weak",
+        payroll_services: "weak",
+        virtual_cfo: "strong",
+        team_page: "weak",
+      },
+      pageRestrictedTags: [],
       soloPolicy: "off",
       soloCap: 50,
       fitFloor: 40,
@@ -619,6 +742,25 @@ export const DEFAULT_SETTINGS_CONFIG: SettingsConfig = {
         export_mention: "Exports, international clients, or overseas markets are mentioned.",
         gst_registered: "GST registration, a GSTIN, or GST filing is mentioned.",
       },
+      tagLabels: {
+        manufacturing: "Manufacturing",
+        distribution: "Distribution network",
+        export_mention: "Exports",
+        gst_registered: "GST registered",
+      },
+      tagBenefits: {
+        manufacturing: "Manufacturers need inventory, costing, and GST compliance.",
+        distribution: "Distributors need TDS, GST, and receivables management.",
+        export_mention: "Exporters need FEMA, customs, and GST refund expertise.",
+        gst_registered: "GST-registered distributors need filing and reconciliation.",
+      },
+      tagStrength: {
+        manufacturing: "strong",
+        distribution: "strong",
+        export_mention: "weak",
+        gst_registered: "weak",
+      },
+      pageRestrictedTags: ["manufacturing", "distribution"],
       soloPolicy: "off",
       soloCap: 50,
       fitFloor: 40,
@@ -664,4 +806,6 @@ export const DEFAULT_SETTINGS_CONFIG: SettingsConfig = {
   scoring: SCORING_DEFAULTS,
   exports: EXPORT_DEFAULTS,
   planYields: PLAN_YIELDS_DEFAULTS,
+  narrative: NARRATIVE_DEFAULTS,
+  demo: DEMO_DEFAULTS,
 };

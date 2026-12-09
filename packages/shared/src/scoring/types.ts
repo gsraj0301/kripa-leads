@@ -88,6 +88,9 @@ export interface ScoreExplanation {
     present: boolean;
     verified: boolean;
     quote: string | null;
+    strength?: "strong" | "weak";
+    pageRestricted?: boolean;
+    sourceUrl?: string | null;
   }>;
 }
 

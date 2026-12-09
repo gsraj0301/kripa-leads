@@ -1,5 +1,6 @@
 import * as XLSX from "@e965/xlsx";
 import type { Prospect, Run, Settings } from "@kripa/shared";
+import { buildProspectNarrative } from "@kripa/shared";
 
 const ATTRIBUTION =
   "Place data sourced from OpenStreetMap via Geoapify. © OpenStreetMap contributors, available under the Open Database License (ODbL): " +
@@ -27,12 +28,21 @@ interface ProspectRow {
   needsManualContactResearch: boolean;
   sourceUrl: string | null;
   verifiedTags: string;
+  whyReachOut: string;
+  plainSummary: string;
 }
 
 function verifiedTagsOf(prospect: Prospect): string {
-  const explain = prospect.scoreExplain as { tags?: Array<{ id: string; present: boolean; verified: boolean; quote: string | null }> } | null;
+  const explain = prospect.scoreExplain as {
+    tags?: Array<{ id: string; present: boolean; verified: boolean; quote: string | null; sourceUrl?: string | null }>;
+  } | null;
   const tags = (explain?.tags ?? []).filter((tag) => tag.present && tag.verified && tag.quote);
-  return tags.map((tag) => `${tag.id}: “${tag.quote}”`).join("; ");
+  return tags
+    .map((tag) => {
+      const source = tag.sourceUrl ? ` (${tag.sourceUrl})` : "";
+      return `${tag.id}: “${tag.quote}”${source}`;
+    })
+    .join("; ");
 }
 
 function notScoredReasonOf(prospect: Prospect): string | null {
@@ -42,7 +52,18 @@ function notScoredReasonOf(prospect: Prospect): string | null {
   return null;
 }
 
-export function buildProspectsRows(prospects: Prospect[]): ProspectRow[] {
+function scoringEmailOf(prospect: Prospect): string | null {
+  const explain = prospect.scoreExplain as {
+    contactability?: {
+      reachableChannel?: {
+        parts?: { email?: string | null };
+      };
+    };
+  } | null;
+  return explain?.contactability?.reachableChannel?.parts?.email ?? prospect.email ?? null;
+}
+
+export function buildProspectsRows(prospects: Prospect[], settings: Settings): ProspectRow[] {
   const scored = [...prospects].sort((a, b) => {
     const fitA = a.fitScore ?? -1;
     const fitB = b.fitScore ?? -1;
@@ -52,31 +73,56 @@ export function buildProspectsRows(prospects: Prospect[]): ProspectRow[] {
     return contB - contA;
   });
 
-  return scored.map((prospect, index) => ({
-    rank: index + 1,
-    name: prospect.name,
-    category: prospect.category ?? null,
-    address: prospect.address ?? null,
-    city: prospect.city ?? null,
-    website: prospect.website ?? null,
-    phone: prospect.phone ?? null,
-    email: prospect.email ?? null,
-    fitScore: prospect.fitScore ?? null,
-    fitBand: prospect.fitBand ?? null,
-    contactabilityScore: prospect.contactabilityScore ?? null,
-    contactabilityBand: prospect.contactabilityBand ?? null,
-    status: prospect.status,
-    notScoredReason: notScoredReasonOf(prospect),
-    needsManualContactResearch: prospect.needsManualContactResearch,
-    sourceUrl: prospect.website ?? null,
-    verifiedTags: verifiedTagsOf(prospect),
-  }));
+  return scored.map((prospect, index) => {
+    const segment = settings.segments.find((s) => s.id === prospect.segmentId);
+    const narrative = segment
+      ? buildProspectNarrative(
+          {
+            fitScore: prospect.fitScore,
+            fitBand: prospect.fitBand,
+            contactabilityScore: prospect.contactabilityScore,
+            contactabilityBand: prospect.contactabilityBand,
+            status: (prospect.status === "scored" || prospect.status === "below_floor" || prospect.status === "not_scored"
+              ? prospect.status
+              : "not_scored"),
+            needsManualContactResearch: prospect.needsManualContactResearch,
+            scoreExplain: prospect.scoreExplain as unknown as never,
+          },
+          segment,
+          settings.scoring,
+          settings.narrative,
+          prospect.scoreExplain as unknown as never,
+        )
+      : null;
+
+    return {
+      rank: index + 1,
+      name: prospect.name,
+      category: prospect.category ?? null,
+      address: prospect.address ?? null,
+      city: prospect.city ?? null,
+      website: prospect.website ?? null,
+      phone: prospect.phone ?? null,
+      email: scoringEmailOf(prospect) ?? null,
+      fitScore: prospect.fitScore ?? null,
+      fitBand: prospect.fitBand ?? null,
+      contactabilityScore: prospect.contactabilityScore ?? null,
+      contactabilityBand: prospect.contactabilityBand ?? null,
+      status: prospect.status,
+      notScoredReason: notScoredReasonOf(prospect),
+      needsManualContactResearch: prospect.needsManualContactResearch,
+      sourceUrl: prospect.website ?? null,
+      verifiedTags: verifiedTagsOf(prospect),
+      whyReachOut: narrative?.summary ?? "",
+      plainSummary: narrative?.nextStep ?? "",
+    };
+  });
 }
 
 export function buildExportWorkbook(prospects: Prospect[], run: Run, settings: Settings): XLSX.WorkBook {
   const workbook = XLSX.utils.book_new();
 
-  const rows = buildProspectsRows(prospects);
+  const rows = buildProspectsRows(prospects, settings);
 
   const headers = [
     "Rank",
@@ -96,6 +142,8 @@ export function buildExportWorkbook(prospects: Prospect[], run: Run, settings: S
     "Needs Manual Research",
     "Source URL",
     "Verified Evidence Tags",
+    "Why Reach Out",
+    "Plain Summary",
   ];
 
   const prospectData = rows.map((row) => [
@@ -116,10 +164,12 @@ export function buildExportWorkbook(prospects: Prospect[], run: Run, settings: S
     row.needsManualContactResearch ? "Yes" : "No",
     row.sourceUrl ?? "",
     row.verifiedTags,
+    row.whyReachOut,
+    row.plainSummary,
   ]);
 
   const prospectsSheet = XLSX.utils.aoa_to_sheet([
-    [ATTRIBUTION, "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", ""],
+    [ATTRIBUTION, "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", ""],
     headers,
     ...prospectData,
   ]);

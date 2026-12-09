@@ -95,6 +95,46 @@ export function spelledNumbersInText(text: string): number[] {
   return values;
 }
 
+const MENU_LINK_HEADING_LABELS = new Set([
+  "about", "contact", "home", "services", "products", "team", "careers",
+  "jobs", "blog", "news", "login", "signup", "sign up", "register",
+  "search", "cart", "checkout", "privacy", "terms", "sitemap", "faq",
+  "help", "support", "portfolio", "gallery", "pricing", "locations",
+  "find us", "map", "directions", "hours", "menu", "book", "reservation",
+  "order", "shop", "store", "categories", "brands", "collections",
+  "deals", "offers", "specials", "testimonials", "reviews", "press",
+  "media", "investors", "partners", "affiliates", "advertise", "legal",
+  "cookie", "cookies", "sitemap.xml", "rss", "feed", "subscribe",
+  "unsubscribe", "account", "profile", "settings", "logout", "sign in",
+  "sign out", "my account", "wishlist", "favorites", "compare",
+  "track order", "returns", "shipping", "delivery", "payment",
+  "gift card", "certificate", "wholesale", "bulk", "corporate",
+  "b2b", "enterprise", "career", "job", "vacancy", "position",
+  "opening", "employment", "work with us", "join us", "about us",
+  "our team", "our story", "company", "history", "mission", "vision",
+  "values", "leadership", "founders", "board", "advisors",
+]);
+
+export function isMenuLinkHeadingLabel(quote: string): boolean {
+  const normalized = normalizeForQuoteMatch(quote);
+  if (!normalized) return false;
+  const words = normalized.split(/\s+/).filter(Boolean);
+  if (words.length <= 2) {
+    return MENU_LINK_HEADING_LABELS.has(normalized);
+  }
+  return false;
+}
+
+export function isValidQuote(quote: string): boolean {
+  const normalized = normalizeForQuoteMatch(quote);
+  if (!normalized) return false;
+  const wordCount = normalized.split(/\s+/).filter(Boolean).length;
+  const charCount = normalized.length;
+  if (wordCount < 5 && charCount < 25) return false;
+  if (isMenuLinkHeadingLabel(normalized)) return false;
+  return true;
+}
+
 export function countAppearsInQuote(value: number, quote: string): boolean {
   const normalized = normalizeForQuoteMatch(quote).replace(/,/g, "");
   const number = String(Math.trunc(value));

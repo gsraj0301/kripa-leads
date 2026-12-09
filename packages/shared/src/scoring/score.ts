@@ -26,6 +26,58 @@ function round1(value: number): number {
   return Math.round(value * 10) / 10;
 }
 
+function isEvidencePage(url: string | null): boolean {
+  if (!url) return false;
+  try {
+    const path = new URL(url).pathname.toLowerCase();
+    return /(about|team|home|company|our-story|who-we-are|profile|overview|leadership|partners|careers?|jobs|hiring|our-people|management)/.test(path);
+  } catch {
+    return false;
+  }
+}
+
+export function notUsableTextDetail(facts: Record<string, unknown>): string {
+  const reason = typeof facts.websiteFailureReason === "string" ? facts.websiteFailureReason : "";
+  const value = reason.toLowerCase();
+  if (value.includes("timeout") || value.includes("timed out") || value.includes("aborted")) {
+    return "The website request timed out before the page could be read.";
+  }
+  if (value.includes("robots")) {
+    return "The website blocks crawling via robots.txt.";
+  }
+  if (
+    value.includes("doh lookup") ||
+    value.includes("no a or aaaa") ||
+    value.includes("dns") ||
+    value.includes("enotfound") ||
+    value.includes("eai_again")
+  ) {
+    return "The website's domain could not be resolved (DNS failure).";
+  }
+  if (value.includes("ssrf") || value.includes("blocked") || value.includes("private")) {
+    return "The website fetch was blocked by the SSRF guard.";
+  }
+  if (value.includes("http 404") || value.includes("http 410")) {
+    return "The website returned a not-found error (404/410).";
+  }
+  if (value.includes("http 403")) {
+    return "The website blocked the fetch (HTTP 403).";
+  }
+  if (value.includes("dead_site") || value.includes("nxdomain")) {
+    return "The website appears defunct or its domain no longer resolves.";
+  }
+  if (value.includes("unsupported content type")) {
+    return "The website returned non-HTML content that could not be read.";
+  }
+  if (value.includes("redirect")) {
+    return "The website redirected too many times to follow.";
+  }
+  if (value.includes("fetch failed") || value.includes("network") || value.includes("connection lost")) {
+    return "A network error occurred while fetching the website.";
+  }
+  return "The website did not yield enough readable text to score.";
+}
+
 function verifiedTag(tags: Record<string, Tag>, id: string): Tag | null {
   const tag = tags[id];
   return tag && tag.present && tag.verified ? tag : null;
@@ -159,7 +211,7 @@ export function scoreProspect(input: ScoreProspectInput): ScoreResult {
       scoreExplain: {
         version: 1,
         reason: "no_usable_text",
-        detail: "The website did not yield enough readable text to score.",
+        detail: notUsableTextDetail(input.facts),
       },
     };
   }
@@ -169,17 +221,31 @@ export function scoreProspect(input: ScoreProspectInput): ScoreResult {
   const tagExplanations: ScoreExplanation["tags"] = [];
 
   let serviceFit = 0;
+  let strongTagCount = 0;
+  const verifiedTagPages = new Set<string>();
   for (const id of input.segment.tags) {
     const tag = input.tags[id];
     const points = input.rubric.serviceFitTagPoints[id] ?? 0;
-    const counted = Boolean(tag?.present && tag.verified);
-    if (counted) serviceFit += points;
+    const strength = input.segment.tagStrength[id] ?? "strong";
+    const isPageRestricted = input.segment.pageRestrictedTags.includes(id);
+    const claimed = Boolean(tag?.present && tag.verified);
+    const pageOK = !isPageRestricted || isEvidencePage(tag?.sourceUrl ?? null);
+    const counted = claimed && pageOK;
+    if (counted) {
+      const tagPoints = strength === "weak" ? Math.max(1, Math.round(points * 0.5)) : points;
+      serviceFit += tagPoints;
+      if (strength === "strong") strongTagCount += 1;
+      if (tag?.sourceUrl) verifiedTagPages.add(tag.sourceUrl);
+    }
     tagExplanations.push({
       id,
       points,
       present: Boolean(tag?.present),
-      verified: Boolean(tag?.verified),
+      verified: Boolean(tag?.verified && counted),
       quote: tag?.quote ?? null,
+      strength,
+      pageRestricted: isPageRestricted,
+      sourceUrl: tag?.sourceUrl ?? null,
     });
   }
   serviceFit = Math.min(serviceFit, input.rubric.fit.serviceFit);
@@ -256,9 +322,14 @@ export function scoreProspect(input: ScoreProspectInput): ScoreResult {
   if (excluded) fitTotal = 0;
 
   const fitScore = roundScore(fitTotal);
+  const hasStrongTag = strongTagCount > 0;
+  const hasTwoTagsFromDifferentPages = verifiedTagPages.size >= 2;
+  const meetsAboveFloor = hasStrongTag || hasTwoTagsFromDifferentPages;
   const band = excluded
     ? "excluded"
-    : fitBand(fitScore, input.segment.fitFloor, input.scoring.bands.fit);
+    : !meetsAboveFloor && fitScore >= input.segment.fitFloor
+      ? "below_floor"
+      : fitBand(fitScore, input.segment.fitFloor, input.scoring.bands.fit);
 
   const sitePhones = stringArray(facts.websitePhones);
   const siteEmails = stringArray(facts.websiteEmails);

@@ -16,6 +16,7 @@ import {
   getCreditsUsedOnDate,
   getDeliveredCompanyKeys,
   getRun,
+  getSuppressedKeys,
   insertEvent,
   insertProspects,
   updateRunCounts,
@@ -31,6 +32,8 @@ export interface DiscoveryOptions {
   fetchImpl?: typeof fetch;
   sleep?: (ms: number) => Promise<void>;
   now?: () => Date;
+  maxCategories?: number;
+  maxPlaceDetails?: number;
 }
 
 export interface DiscoveryResult extends RunCounts {
@@ -106,7 +109,7 @@ export async function discoverRun(
       if (!categoryToSegment.has(category)) categoryToSegment.set(category, segment.id);
     }
   }
-  const categories = [...categoryToSegment.keys()];
+  const categories = [...categoryToSegment.keys()].slice(0, options.maxCategories ?? Infinity);
 
   const now = options.now ?? (() => new Date());
   const today = now().toISOString().slice(0, 10);
@@ -145,11 +148,16 @@ export async function discoverRun(
   }
 
   const candidates: DiscoveryCandidate[] = [];
+  let detailsFetched = 0;
   for (const { properties, category } of places.values()) {
+    if (options.maxPlaceDetails !== undefined && detailsFetched >= options.maxPlaceDetails) {
+      break;
+    }
     const placeId = String(properties.place_id);
     let details: Record<string, unknown> | null = null;
     try {
       details = await client.placeDetails(placeId);
+      detailsFetched += 1;
     } catch (error) {
       if (error instanceof CreditBudgetError) throw error;
       if (error instanceof GeoapifyError && error.status === 404) {
@@ -166,9 +174,18 @@ export async function discoverRun(
   const delivered = run.includePreviouslyDelivered
     ? new Set<string>()
     : await getDeliveredCompanyKeys(env.DB, keys);
+  const suppressed = await getSuppressedKeys(env.DB, keys);
 
-  const kept = deduped.candidates.filter((candidate) => !delivered.has(companyKeyOf(candidate)));
-  const droppedDelivered = deduped.candidates.length - kept.length;
+  const kept = deduped.candidates.filter(
+    (candidate) =>
+      !delivered.has(companyKeyOf(candidate)) && !suppressed.has(companyKeyOf(candidate)),
+  );
+  const droppedDelivered = deduped.candidates.filter((candidate) =>
+    delivered.has(companyKeyOf(candidate)),
+  ).length;
+  const droppedSuppressed = deduped.candidates.filter((candidate) =>
+    suppressed.has(companyKeyOf(candidate)),
+  ).length;
   const enterpriseFilter = settings.discovery.enterpriseFilter;
   const enterpriseExcludedCandidates = kept.filter((candidate) =>
     isEnterpriseCandidate(candidate, enterpriseFilter),
@@ -247,6 +264,7 @@ export async function discoverRun(
     countChecks: 0,
     enrichmentFailureReasons: {},
     droppedDelivered,
+    droppedSuppressed,
     invalid,
     duplicatePlaceIds: deduped.duplicatePlaceIds,
     duplicateCompanyKeys: deduped.duplicateCompanyKeys,

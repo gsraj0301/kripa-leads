@@ -13,6 +13,7 @@ export interface WhyReachOutItem {
   label: string;
   benefit: string;
   quote: string | null;
+  sourceUrl: string | null;
 }
 
 export type Verdict = "reach_out" | "review" | "skip" | "cannot_assess";
@@ -52,7 +53,13 @@ function getBandLabel(
   bandLabels: Record<string, string>,
   floor: number,
 ): string {
-  if (score === null || band === null) return "Not scored";
+  if (score === null) return "Not scored";
+  if (band === null) {
+    if (score >= 75) return "Strong";
+    if (score >= 50) return "Good";
+    if (score >= 25) return "Partial";
+    return "Minimal";
+  }
   if (band === "below_floor" || band === "excluded") return bandLabels.below_floor ?? "Below the bar";
   if (band === "low") return bandLabels.low ?? "Worth a look";
   if (band === "medium") return bandLabels.medium ?? "Good fit";
@@ -73,7 +80,10 @@ function formatComponent(
   narrative: NarrativeConfig,
 ): NarrativeComponent {
   const labels = COMPONENT_LABELS[key] ?? { label: key, positive: "present", negative: "missing" };
-  const obsLabel = humanizeObservation(component.observation);
+  const obsLabel =
+    key === "geography" && component.observation === "observed_true"
+      ? "Map data"
+      : humanizeObservation(component.observation);
   const scoreText = `${Math.round(component.points)} / ${Math.round(component.max)}`;
   const bandLabels = key.startsWith("reachable") || key.startsWith("working") || key.startsWith("contact") || key.startsWith("freshness")
     ? narrative.contactabilityBandLabels
@@ -97,7 +107,7 @@ function buildWhyReachOut(
     if (tag.present && tag.verified && tag.quote) {
       const label = segment.tagLabels?.[tag.id] ?? tag.id;
       const benefit = segment.tagBenefits?.[tag.id] ?? `Relevant for ${label.toLowerCase()}.`;
-      items.push({ label, benefit, quote: tag.quote });
+      items.push({ label, benefit, quote: tag.quote, sourceUrl: tag.sourceUrl ?? null });
     }
   }
   return items;

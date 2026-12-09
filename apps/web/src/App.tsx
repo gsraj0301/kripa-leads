@@ -108,6 +108,17 @@ function verdictLabel(verdict: Verdict): string {
   }
 }
 
+function scoringEmailOf(prospect: Prospect): string | null {
+  const explain = prospect.scoreExplain as {
+    contactability?: {
+      reachableChannel?: {
+        parts?: { email?: string | null };
+      };
+    };
+  } | null;
+  return explain?.contactability?.reachableChannel?.parts?.email ?? prospect.email ?? null;
+}
+
 function notScoredBreakdown(run: Run): Array<{ reason: string; count: number; label: string }> {
   if (!run.counts || run.counts.notScored === 0) return [];
   const reasonCounts: Record<string, number> = {};
@@ -175,7 +186,11 @@ function ExplainPanel({ prospect, settings }: { prospect: Prospect; settings: Se
               {narrative.whyReachOut.map((item, idx) => (
                 <li key={idx} className="text-[color:var(--text-dim)]">
                   <span className="font-medium text-[color:var(--text)]">{item.label}</span>: {item.benefit}
-                  {item.quote && <span className="ml-2 text-[color:var(--text-dim)]"> — “{item.quote}”</span>}
+                  {item.quote && (
+                    <span className="ml-2 text-[color:var(--text-dim)]">
+                      — “{item.quote}”{item.sourceUrl && ` (source: {item.sourceUrl})`}
+                    </span>
+                  )}
                 </li>
               ))}
             </ul>
@@ -1083,7 +1098,7 @@ export function App() {
                                     </div>
                                     <div className="mt-1 text-xs text-[color:var(--text-dim)]">
                                       {prospect.phone ? `phone ${prospect.phone}` : "no phone"} ·{" "}
-                                      {prospect.email ? `email ${prospect.email}` : "no email"}
+                                      {scoringEmailOf(prospect) ? `email ${scoringEmailOf(prospect)}` : "no email"}
                                     </div>
                                   </div>
                                   <div className="flex flex-wrap items-center gap-1 text-xs">

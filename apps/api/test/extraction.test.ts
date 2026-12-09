@@ -11,6 +11,7 @@ import {
   quoteAppearsInText,
   countAppearsInQuote,
   budgetAfterUsage,
+  isResourceLimitError,
   type ExtractionProvider,
   type ExtractionResponse,
 } from "@kripa/shared";
@@ -118,7 +119,7 @@ describe("extraction schema and payload", () => {
 describe("extractProspect", () => {
   it("keeps only quotes that appear in the source text", async () => {
     const text =
-      "Acme offers GST registration, payroll processing, and multi-state operations. We are a franchise.";
+      "Acme offers GST registration and filing services. We have payroll processing and multi-state operations. We are a franchise of a national brand.";
     const outcome = await extractProspect({
       text,
       segment,
@@ -126,29 +127,29 @@ describe("extractProspect", () => {
       sourceUrl: "https://acme.test/",
       provider: provider({
         tags: {
-          gst_registered: { p: true, q: "GST registration" },
-          hiring_team: { p: true, q: "payroll processing" },
-          manufacturing: { p: true, q: "we make things" },
+          gst_registered: { p: true, q: "GST registration and filing services" },
+          hiring_team: { p: true, q: "payroll processing and multi-state operations" },
+          manufacturing: { p: true, q: "we manufacture our own products in-house" },
         },
         counts: { team: 12, offices: 2, founded: 2015 },
-        flags: { franchise: { p: true, q: "a franchise" } },
+        flags: { franchise: { p: true, q: "We are a franchise of a national brand" } },
       }),
     });
 
     expect(outcome.tags.gst_registered).toMatchObject({
       present: true,
       verified: true,
-      quote: "GST registration",
+      quote: "GST registration and filing services",
     });
     expect(outcome.tags.hiring_team).toMatchObject({
       present: true,
       verified: true,
-      quote: "payroll processing",
+      quote: "payroll processing and multi-state operations",
     });
     expect(outcome.tags.manufacturing).toMatchObject({
       present: false,
       verified: false,
-      quote: "we make things",
+      quote: "we manufacture our own products in-house",
     });
     expect(outcome.tags.franchise!.present).toBe(true);
     expect(outcome.tags.solo!.present).toBe(false);
@@ -258,5 +259,33 @@ describe("Groq provider", () => {
     await expect(
       providerWithFetch(fetchImpl).extract("text", { tags: [], flags: [] }),
     ).rejects.toThrow(/truncated/);
+  });
+});
+
+describe("resource limit error detection", () => {
+  it("detects subrequest limit errors", () => {
+    expect(isResourceLimitError("Too many subrequests by single Worker invocation")).toBe(true);
+    expect(isResourceLimitError("too many subrequests")).toBe(true);
+  });
+
+  it("detects CPU limit errors", () => {
+    expect(isResourceLimitError("Worker exceeded CPU time limit")).toBe(true);
+    expect(isResourceLimitError("exceeded CPU time")).toBe(true);
+  });
+
+  it("detects memory limit errors", () => {
+    expect(isResourceLimitError("memory limit would be exceeded")).toBe(true);
+    expect(isResourceLimitError("Memory limit would be exceeded before EOF")).toBe(true);
+  });
+
+  it("detects generic worker exceeded errors", () => {
+    expect(isResourceLimitError("Worker exceeded resource limits")).toBe(true);
+  });
+
+  it("returns false for unrelated errors", () => {
+    expect(isResourceLimitError("Groq rate limited")).toBe(false);
+    expect(isResourceLimitError("Network timeout")).toBe(false);
+    expect(isResourceLimitError("Invalid JSON")).toBe(false);
+    expect(isResourceLimitError("")).toBe(false);
   });
 });

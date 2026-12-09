@@ -10,7 +10,7 @@ const segment = config.segments[0]!;
 const rubric = config.rubrics[segment.id]!;
 const now = new Date("2026-06-01T00:00:00.000Z");
 
-function tag(id: string, present = true, verified = true): Tag {
+function tag(id: string, present = true, verified = true, sourceUrl = "https://acme.test/about/"): Tag {
   return {
     id,
     present,
@@ -18,7 +18,7 @@ function tag(id: string, present = true, verified = true): Tag {
     points: 0,
     quote: present ? "evidence" : null,
     verified,
-    sourceUrl: "https://acme.test/",
+    sourceUrl,
   };
 }
 
@@ -73,7 +73,7 @@ function score(input: {
 describe("scoreProspect", () => {
   it("scores a fully supported prospect on both axes", () => {
     const result = score({ tags: baseTags(segment.tags) });
-    expect(result.fitScore).toBe(93);
+    expect(result.fitScore).toBe(83);
     expect(result.fitBand).toBe("high");
     expect(result.contactabilityScore).toBe(100);
     expect(result.contactabilityBand).toBe("high");
@@ -82,7 +82,7 @@ describe("scoreProspect", () => {
     const explain = result.scoreExplain as {
       fit: { serviceFit: { points: number }; size: { points: number } };
     };
-    expect(explain.fit.serviceFit.points).toBe(50);
+    expect(explain.fit.serviceFit.points).toBe(40);
     expect(explain.fit.size.points).toBe(21);
   });
 
@@ -131,8 +131,8 @@ describe("scoreProspect", () => {
     const tags = baseTags(segment.tags);
     tags.franchise = tag("franchise");
     const result = score({ tags });
-    expect(result.fitScore).toBe(63);
-    expect(result.fitBand).toBe("medium");
+    expect(result.fitScore).toBe(53);
+    expect(result.fitBand).toBe("low");
   });
 
   it("scores a weak contact path without gating fit", () => {
@@ -173,7 +173,7 @@ describe("scoreProspect", () => {
     const explain = result.scoreExplain as { fit: { geography: { points: number; observation: string } } };
     expect(explain.fit.geography.points).toBe(0);
     expect(explain.fit.geography.observation).toBe("not_observable");
-    expect(result.fitScore).toBe(83);
+    expect(result.fitScore).toBe(73);
   });
 
   it("honours an explicit tenure team tag instead of hardcoded team_page", () => {

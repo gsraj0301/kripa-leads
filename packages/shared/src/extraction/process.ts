@@ -8,7 +8,7 @@ import type {
   ExtractProspectInput,
   ExtractionOutcome,
 } from "./types";
-import { countAppearsInQuote, quoteAppearsInText } from "./quotes";
+import { countAppearsInQuote, isValidQuote, quoteAppearsInText } from "./quotes";
 
 function buildTag(
   id: string,
@@ -19,7 +19,12 @@ function buildTag(
 ): { tag: Tag; checked: boolean; failed: boolean } {
   const claimed = raw?.present === true;
   const quote = raw?.quote ?? null;
-  const quoteVerified = claimed && quote !== null && quoteAppearsInText(quote, text);
+  let quoteVerified = false;
+  if (claimed && quote !== null) {
+    const appearsInText = quoteAppearsInText(quote, text);
+    const meetsQuality = isValidQuote(quote);
+    quoteVerified = appearsInText && meetsQuality;
+  }
   const present = claimed && quoteVerified;
   return {
     tag: {

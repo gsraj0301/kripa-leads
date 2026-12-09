@@ -9,6 +9,7 @@ import {
   summarizeScoring,
   updateProspectContact,
   updateRunCounts,
+  addSuppression,
   type ProspectContactUpdate,
 } from "@kripa/db";
 import {
@@ -19,6 +20,7 @@ import {
   scoreDerivedStatus,
   type EventsResponse,
   type ProspectResponse,
+  websiteDomain,
 } from "@kripa/shared";
 import type { AppEnv } from "../env";
 import { HttpError } from "../http";
@@ -171,6 +173,16 @@ reviewRoutes.post("/runs/:id/prospects/:prospectId/:action", async (c) => {
     c.req.param("prospectId"),
   );
 
+  if (action.data === "approve" && prospect.status === "not_scored") {
+    if (!body.note || !body.note.trim()) {
+      throw new HttpError(
+        400,
+        "note_required",
+        "Approving a not-scored prospect requires a note explaining why.",
+      );
+    }
+  }
+
   const derived = scoreDerivedStatus(prospect.fitScore, prospect.fitBand);
   const next = nextReviewStatus(prospect.status, action.data, derived);
   if (!next) {
@@ -198,6 +210,18 @@ reviewRoutes.post("/runs/:id/prospects/:prospectId/:action", async (c) => {
     actorEmail: c.get("actor").email,
     payload: { from: prospect.status, to: next, note: body.note ?? null },
   });
+
+  if (action.data === "reject") {
+    const domain = websiteDomain(prospect.website);
+    if (domain) {
+      await addSuppression(c.env.DB, {
+        companyKey: prospect.companyKey,
+        reason: `Rejected: ${body.note ?? "No reason provided"}`,
+        requestedBy: c.get("actor").email,
+      });
+    }
+  }
+
   await refreshReviewCounts(c.env.DB, run.id);
 
   return c.json({ prospect: updated } satisfies ProspectResponse);

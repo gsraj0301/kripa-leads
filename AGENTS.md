@@ -6,15 +6,17 @@ Durable constraints for this repository. Read `docs/PLAN.md` before changing any
 
 Internal lead discovery and qualification tool for Kripa Associates, served at `leads.kripa.tech`. It finds businesses in a chosen area, enriches from their own websites, scores them on two separate axes, and exports a reviewed Excel sheet. It does not send outreach.
 
-Status: M1-M7 deployed at `leads.kripa.tech` (Worker version `fd566e70-80af-48b5-ab46-b3b1cced83b9`). Access JWT middleware, D1 schema, settings API, Geoapify geocoding/Places/Details discovery, dedupe, delivery exclusion, run counts, credit budget, website enrichment with SSRF guard, robots handling, HTMLRewriter facts and provenance, Groq extraction with quote verification, and deterministic Fit/Contactability scoring with explain evidence and token accounting are implemented. M5 review is deployed: filtered prospect lists, contact editing, human approve/reject/reset (`qualified` only by human action), research-flag toggle, and run events. The web app can plan, start, monitor, and review runs. M6 export is deployed (`POST /api/runs/:id/export`, `do_not_contact` suppression, deliveries/exports audit, run.status=exported, 5,000-row cap, shortfall reporting) and gated behind `settings.exports.enabled` (default off, pending Kripa sign-off). M7 pre-flight fixes, the Demo tier, the `manufacturer_distributor` segment, non-root homepage evidence handling, and reason-specific `not_scored` details are deployed. Migrations `0001`–`0007` are applied remotely. A visual design system (`PRODUCT.md` + `DESIGN.md`) derived from `kripa.tech` (teal brand, gold accent, ivory surfaces, Fraunces/Karla/IBM Plex Mono) is defined; the web app implements it.
+Status: M1–M7 deployed at `leads.kripa.tech` (Worker version `cba72e16-d30b-4f41-aaf4-fe707f7b4449`). Access JWT middleware, D1 schema, settings API, Geoapify geocoding/Places/Details discovery, dedupe, delivery exclusion, run counts, credit budget, website enrichment with SSRF guard, robots handling, HTMLRewriter facts and provenance, Groq extraction with quote verification, and deterministic Fit/Contactability scoring with explain evidence and token accounting are implemented. M5 review is live: filtered prospect lists, contact editing, human approve/reject/reset (`qualified` only by human action), research-flag toggle, and run events. The web app plans, starts, monitors, and reviews runs through routed pages: Dashboard, New run, Runs, Run detail, Settings (admin only), and Not found. M6 export is live (`POST /api/runs/:id/export`, `do_not_contact` suppression, deliveries/exports audit, run.status=exported, 5,000-row cap, shortfall reporting) and enabled for the demo at settings config v6; admins only. M7 pre-flight fixes, the Demo tier, the `manufacturer_distributor` segment, non-root homepage evidence handling, and reason-specific `not_scored` details are deployed. Migrations `0001`–`0008` are applied remotely. A visual design system (`PRODUCT.md` + `DESIGN.md`) derived from `kripa.tech` (teal brand, gold accent, ivory surfaces, Fraunces/Karla/IBM Plex Mono) is implemented by the web app. Admin/reviewer roles are enforced: `ADMIN_EMAILS` grants settings mutation/approval and export downloads; other authenticated Access users can plan/start runs, review, and edit contacts. Security headers are set on all responses.
 
-Runtime: Node 18.19 with Wrangler 3.x. `@cloudflare/vitest-pool-workers` cannot resolve module paths containing spaces, so tests are plain Vitest unit tests plus `scripts/smoke-local.sh` (real D1 + Worker over HTTP).
+Runtime: Node 24.13.1 (`.nvmrc`) with Wrangler 4.176.0. `@cloudflare/vitest-pool-workers` cannot resolve module paths containing spaces, so tests are plain Vitest unit tests plus `scripts/smoke-local.sh` (real D1 + Worker over HTTP). 138 unit tests across 9 files pass; typecheck, web build, and smoke pass.
 
 ## Design
 
 - `PRODUCT.md` — strategic context: register (`product`), users, purpose, brand personality, anti-references, design principles, accessibility.
 - `DESIGN.md` — visual system: OKLCH palette (teal #0B3B36 brand, gold #C9A227 accent, ivory #F7F4EC page), typography (Fraunces headings, Karla body, IBM Plex Mono labels), layout (1120px max, hairline borders, pill buttons, 6/12/20px radii), motion (150–250ms, reduced-motion honored).
 - The web app (`apps/web/src/index.css` + `tailwind.config.js`) implements these tokens as CSS variables and Tailwind theme extensions. Match `DESIGN.md` when editing UI; do not reintroduce default Tailwind slate or AI-slop patterns.
+- Routed pages: Dashboard `/`, New run `/runs/new`, Runs `/runs`, Run detail `/runs/:id`, Settings `/settings` (admin only), Not found. Shared shell/layout, modal, and explain panel live under `apps/web/src/components/`. Keep Settings hidden from reviewers and enforce admin-only API actions server-side.
+- Roles are derived from `ADMIN_EMAILS` in the Worker environment (`requireAdmin`); approval and export endpoints are admin-only. Never replace this with a custom password system or weaken Cloudflare Access.
 
 ## Commands
 
@@ -27,6 +29,7 @@ Runtime: Node 18.19 with Wrangler 3.x. `@cloudflare/vitest-pool-workers` cannot 
 | Local end-to-end smoke | `npm run smoke` |
 | Local Worker dev | `npm run dev` |
 | Web dev server (proxies `/api` to :8787) | `npm run dev:web` |
+| Build web assets | `npm run build:web` |
 | Apply D1 migrations locally | `npx wrangler d1 migrations apply leads-kripa --local` |
 | Apply D1 migrations remote | `npx wrangler d1 migrations apply leads-kripa --remote` |
 | Deploy | `npm run deploy` |
@@ -34,6 +37,8 @@ Runtime: Node 18.19 with Wrangler 3.x. `@cloudflare/vitest-pool-workers` cannot 
 Secrets: local scripts read `.env`; Wrangler reads `.dev.vars` with the same keys. Never commit either file. `.dev.vars` also carries `ENVIRONMENT=development` and `AUTH_DEV_BYPASS=true` for local login; production must use `ENVIRONMENT=production` with no bypass and `wrangler secret put` for the Access values.
 
 Required keys: `GEOAPIFY_API_KEY`, `GROQ_API_KEY`, `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD`. All four are set as remote Worker secrets. `.env` may quote values; strip surrounding quotes before copying a key into `.dev.vars` or piping it to `wrangler secret put`.
+
+Worker vars in `wrangler.jsonc`: `ENVIRONMENT=production`, `AUTH_DEV_BYPASS=false`, and `ADMIN_EMAILS` (currently `rgoutham@kripa.tech,surya@kripa.tech`; compared lowercase). Cloudflare Access must still allow each intended Kripa staff email in its application policy. No password system is used.
 
 ## Invariants
 
@@ -52,6 +57,7 @@ Required keys: `GEOAPIFY_API_KEY`, `GROQ_API_KEY`, `CF_ACCESS_TEAM_DOMAIN`, `CF_
 - Delivered means included in an export. Exclude those companies from future runs forever unless the per-run `include_previously_delivered` toggle is on.
 - Reject writes the prospect domain to `do_not_contact` suppression list with a reason, checked at discovery in all future runs.
 - `qualified` requires human approval. Nothing auto-qualifies and nothing auto-contacts. Approving a `not_scored` prospect requires a note explaining why.
+- Admin/reviewer roles are enforced in the API (`requireAdmin`). Reviewers must not mutate settings or download exports. `/api/me` returns role and Access logout URL; exports remain disabled on Free/Full unless explicitly enabled in settings.
 - Provenance on every stored field: source, source URL, retrieved at, and one of `verified` (code-observed), `extracted` (model-extracted with quote), `assumed`.
 - If a number cannot be met, report the shortfall and offer widening options. Never pad the list.
 - Fixtures are allowed for provider responses. Mock data must never appear in production code paths.
@@ -87,3 +93,5 @@ Required keys: `GEOAPIFY_API_KEY`, `GROQ_API_KEY`, `CF_ACCESS_TEAM_DOMAIN`, `CF_
 - Kripa to confirm the Groq commercial-use reading (Services Agreement, free tier).
 - Kripa to approve default rubric weights, `fit_floor`, retention numbers, and Solo policy (`off`).
 - Book Kripa's 60-90 minute hand-labeling session when M1 starts.
+- Excel exports were enabled for the demo at config v6 on 2026-12-22 (audit events recorded); Kripa sign-off on commercial terms and final rubric/retention numbers is still pending.
+- Cloudflare Access application policy still needs manual confirmation that all intended Kripa staff emails are allowed (the app's `ADMIN_EMAILS` only assigns roles after Access authenticates a user).

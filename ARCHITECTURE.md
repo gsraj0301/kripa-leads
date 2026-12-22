@@ -60,16 +60,19 @@ Deployed on Cloudflare Workers (Free tier for demo, Paid for production) with D1
 | `POST /api/runs` | Create run plan | `requireActor` |
 | `GET /api/runs` | List runs | `requireActor` |
 | `GET /api/runs/:id` | Get run details | `requireActor` |
+| `POST /api/runs/:id/start` | Start planned run via Workflow (`run_started`) | `requireActor` |
 | `GET /api/runs/:id/prospects` | Paginated prospects with filters | `requireActor` |
 | `PATCH /api/runs/:id/prospects/:id` | Edit contact info | `requireActor` |
-| `POST /api/runs/:id/prospects/:id/:action` | Approve/reject/reset | `requireActor` |
+| `POST /api/runs/:id/prospects/:id/:action` | Approve/reject/reset (reject writes suppress list) | `requireActor` |
 | `GET /api/runs/:id/events` | Run event history | `requireActor` |
-| `GET /api/me` | Current actor | `requireActor` |
+| `POST /api/runs/:id/export` | Record export + deliveries, mark run exported | `requireActor` + `requireAdmin` + `exports.enabled` |
+| `GET /api/me` | Current actor, role, and Access logout URL | `requireActor` |
 | `GET /api/segments` | Enabled segments | `requireActor` |
 | `GET /api/settings` | Get settings | `requireActor` |
-| `PUT /api/settings` | Update settings (admin) | `requireActor` |
+| `PUT /api/settings` | Update settings (admin) | `requireActor` + `requireAdmin` |
+| `POST /api/settings/approve` | Approve settings config (admin) | `requireActor` + `requireAdmin` |
 
-**Auth:** Cloudflare Access JWT (`Cf-Access-Jwt-Assertion` header) → `requireActor` middleware validates via remote JWKS, sets `actor = { email, mode: "access" }`. Dev bypass via `AUTH_DEV_BYPASS=true` + `ENVIRONMENT=development`.
+**Auth:** Cloudflare Access JWT (`Cf-Access-Jwt-Assertion` header) → `requireActor` middleware validates via remote JWKS, sets `actor = { email, mode: "access" }`. Dev bypass via `AUTH_DEV_BYPASS=true` + `ENVIRONMENT=development`. `requireAdmin` allows only emails in `ADMIN_EMAILS` (lowercase match); local dev bypass actor is admin when `ENVIRONMENT=development`. Security headers (`nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy`, `Permissions-Policy`) are applied to every response.
 
 ### 2. Shared Types & Logic (`packages/shared/`)
 
@@ -117,16 +120,19 @@ Deployed on Cloudflare Workers (Free tier for demo, Paid for production) with D1
 
 ### 5. Web UI (`apps/web/`)
 
-React + Vite + Tailwind. Single-page app.
+React 18 + React Router 6 + Vite 5 + Tailwind SPA; static assets served by the Worker. Pages live in `apps/web/src/pages/`, shared chrome in `apps/web/src/components/` (`Layout`, `Modal`, `ExplainPanel`), auth/content context in `context.tsx`.
 
-**Key views:**
-- **Area picker** → geocode → candidate list → select → estimate
-- **Run list** → status badges, actions (start, view, export)
-- **Run detail** → prospect table (filter by status, manual flag), inline contact editor, approve/reject/reset, research flag, per-prospect event history
-- **Explain panel** → per-component breakdown (serviceFit, size, tenure, geography, contactability sub-components), verified tags with quotes, watch-outs, not-verified items
-- **Export** → Excel workbook with attribution, provenance, raw quotes, configurable columns
+**Routed pages:**
+- **Dashboard** `/` — fleet status, signed-in role, provisional-config notice, recent runs, and scoring explanation entry point.
+- **New run** `/runs/new` — three-step wizard: area geocode → business type/segments → run mode (`demo`/`full`) and credit/token/time estimate review.
+- **Runs** `/runs` — all runs with status and counts; start/view/export actions.
+- **Run detail** `/runs/:id` — start confirmation, staged progress (discover → enrich → score → complete), run summary, not-assessed reasons, technical details, prospect review cards with status/manual-research filters, inline contact editor, approve/reject/reset controls, "Why this score" explain panel, per-prospect event history, export preview, and admin-only Excel download.
+- **Settings** `/settings` — admin only; hidden from reviewer navigation. Segment enablement, demo mode, Excel exports, budgets, approval status, and audit notes. Protected server-side by `requireAdmin`.
+- **Not found** — fallback route.
 
-**State:** `LoadState` (loading/ready/error), `Run[]`, `GeocodeCandidate[]`, `Prospect[]`, `ReviewEvent[]`, auth actor from `/api/me`.
+**Key components:** `ExplainPanel` — per-component breakdown (serviceFit, size, tenure, geography, contactability sub-components), verified tags with quotes, watch-outs, not-verified items. `export.ts` builds the client XLSX workbook with attribution, provenance, raw quotes, and summary sheet.
+
+**State:** typed `LoadState` (loading/ready/error), `Run[]`, `GeocodeCandidate[]`, prospect pages, review events, actor/role/logout URL from `/api/me`.
 
 ---
 
@@ -211,8 +217,11 @@ label = score >= high ? "High" : score >= medium ? "Medium" : "Low"
 - **Cloudflare Access** JWT validation via remote JWKS (`{teamDomain}/cdn-cgi/access/certs`).
 - `requireActor` middleware on all `/api/*` except `/health`.
 - Dev bypass only when `AUTH_DEV_BYPASS=true` AND `ENVIRONMENT=development`.
-- Actor = `{ email, mode: "access" | "dev" }` stored in `c.get("actor")`.
+- Actor = `{ email, mode: "access" | "dev" }` stored in `c.get("actor")`; role derived from `ADMIN_EMAILS` Worker var via `requireAdmin` / `isAdminActor` (lowercase email match). `ADMIN_EMAILS` currently allows `rgoutham@kripa.tech` and `surya@kripa.tech`.
+- Admin/reviewer split: admins mutate/approve settings and download exports; reviewers can plan/start runs, review/edit contacts, and preview exports. `/api/me` returns `{ actor, role, logoutUrl }`.
 - Authenticated unknown `/api/*` → 404. Unauthenticated `/api/*` (except `/health`) → 401.
+- Security headers on all responses: `x-content-type-options: nosniff`, `x-frame-options: DENY`, `referrer-policy: strict-origin-when-cross-origin`, `permissions-policy: camera=(), microphone=(), geolocation=()`.
+- Cloudflare Access must still allow each intended Kripa staff email in its application policy; `ADMIN_EMAILS` only assigns roles after Access authenticates a user. No custom password system.
 
 ---
 
@@ -220,12 +229,16 @@ label = score >= high ? "High" : score >= medium ? "Medium" : "Low"
 
 | Environment | Wrangler | Domain | D1 | Workers Paid |
 |-------------|----------|--------|-----|--------------|
-| Production  | `leads-kripa` (worker) | `leads.kripa.tech` | `leads-kripa` (D1) | Required for Full tier |
+| Production  | Worker `leads-kripa` (version `cba72e16-d30b-4f41-aaf4-fe707f7b4449`) | `leads.kripa.tech` | `leads-kripa` (D1, ID `2ffe66f7-048a-488a-8e4d-abd45fb45097`) | Required for Full tier |
 | Staging/Local | `wrangler dev` | `localhost:8787` | Local D1 (`.wrangler/state`) | Free (demo ≤45 subreq) |
+
+Runtime: Node 24.13.1 (`.nvmrc`), Wrangler 4.176.0, TypeScript ESM workspaces.
 
 **Secrets (never in repo):** `GEOAPIFY_API_KEY`, `GROQ_API_KEY`, `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD`, `AUTH_DEV_BYPASS`, `DEV_ACTOR_EMAIL`.
 
-**Settings** stored in D1 `settings` table (config_json + config_version). `ensureSettings` parses with Zod defaults. `config_version` incremented on each PUT.
+**Vars (`wrangler.jsonc`):** `ENVIRONMENT=production`, `AUTH_DEV_BYPASS=false`, `ADMIN_EMAILS=rgoutham@kripa.tech,surya@kripa.tech` (compared lowercase).
+
+**Settings** stored in D1 `settings` table (config_json + config_version). `ensureSettings` parses with Zod defaults. `config_version` incremented on each PUT. Remote demo config is at **v6** with `exports.enabled=true`, `approved=0`, `provisional=1` (exports enabled for the demo; Kripa sign-off still pending).
 
 **Migrations** (`packages/db/migrations/`):
 - 0001 init schema
@@ -242,8 +255,10 @@ label = score >= high ? "High" : score >= medium ? "Medium" : "Low"
 ## Testing
 
 - `npm run typecheck` → `tsc --noEmit` across all workspaces
-- `npm test` → `vitest run` in `@kripa/api` (128 tests)
-- Test coverage: scoring, discovery, enrichment, extraction, review, export, settings-config, auth
+- `npm test` → `vitest run` in `@kripa/api` (**138 tests across 9 files**)
+- `npm run build:web` → Vite production bundle
+- `npm run smoke` → `scripts/smoke-local.sh` against real local D1 + Worker over HTTP (health, dev admin role, settings/approval, geocode/run validation, workflow pipeline, review, events, export)
+- Test coverage: scoring, discovery, enrichment, extraction/review, export, settings-config, auth/roles, API boundary
 
 ---
 
@@ -253,6 +268,10 @@ label = score >= high ? "High" : score >= medium ? "Medium" : "Low"
 |-------|-------------------|
 | `geocode_search` | area, countryCode, candidates, creditsUsed |
 | `run_planned` | area, segmentIds, estimate, boundary{boundarySource,boundaryCredits,geocodeCredits,planningCredits} |
+| `run_started` | area (operator confirms and workflow starts) |
+| `settings_updated` / `settings_approved` | configVersion, actor, approval/provisional flags |
+| `exports_toggled` | enabled, previousEnabled, actor |
+| `run_exported` | rowCount, filename, includePreviouslyDelivered |
 | `run_discovered` | counts (raw, valid, outsideBoundary, enterpriseExcluded...), requests, outsideBoundaryNames |
 | `enrichment_completed` | prospectId, pagesFetched, usableText, tokens |
 | `prospect_scored` | prospectId, fitScore, fitBand, contactabilityScore, contactabilityBand, status, usage |
@@ -271,11 +290,14 @@ label = score >= high ? "High" : score >= medium ? "Medium" : "Low"
 ├── apps/
 │   ├── api/                    # Hono API + routes
 │   │   ├── src/routes/         # routes/runs.ts, routes/review.ts, routes/settings.ts, routes/meta.ts
-│   │   ├── src/auth.ts         # requireActor, verifyAccessJwt
-│   │   └── vitest.config.ts    # vitest 4 config
-│   ├── web/                    # React SPA (Vite + Tailwind)
-│   │   ├── src/App.tsx         # Main app, run list/detail, explain panel
-│   │   └── src/export.ts       # Excel export
+│   │   ├── src/auth.ts         # requireActor, requireAdmin, role helpers, Access JWT + logout URL
+│   │   └── test/               # roles.test.ts and unit suites (138 tests / 9 files)
+│   ├── web/                    # React Router SPA (Vite + Tailwind)
+│   │   ├── src/pages/          # Dashboard, NewRun, Runs, RunDetail, Settings, NotFound
+│   │   ├── src/components/     # Layout, Modal, ExplainPanel
+│   │   ├── src/context.tsx     # actor/role/settings/run context
+│   │   ├── src/App.tsx         # route table
+│   │   └── src/export.ts       # client Excel export
 │   └── workflows/              # LeadRunWorkflow
 │       └── src/
 │           ├── index.ts        # Workflow orchestration
@@ -296,10 +318,11 @@ label = score >= high ? "High" : score >= medium ? "Medium" : "Low"
 │   │   │   ├── run.ts          # Run, RunCounts, RunSchema
 │   │   │   ├── prospect.ts     # Prospect, Tag
 │   │   │   └── errors.ts       # Custom errors
-│   ├── db/                     # D1 queries + migrations
-│   │   ├── src/queries/        # runs.ts, prospects.ts, settings.ts, etc.
-│   │   └── migrations/         # 0001..0008
-│   └── db/
+│   └── db/                     # D1 queries + migrations
+│       ├── src/queries/        # runs.ts, prospects.ts, settings.ts, etc.
+│       └── migrations/         # 0001..0008
+├── docs/                       # PLAN.md, ARCHITECTURE.md mirror
+├── spikes/                     # M0 diagnostics (not production)
 └── scripts/
     └── smoke-local.sh          # Local integration smoke test
 ```
@@ -309,10 +332,11 @@ label = score >= high ? "High" : score >= medium ? "Medium" : "Low"
 ## Operational Notes
 
 - **Daily credit budget:** 3,000 Geoapify credits (settings.discovery.dailyCreditBudget). Enforced at run creation + discovery step.
-- **Demo tier cap:** ≤45 external subrequests per Workflow instance (Cloudflare Free limit). Hardcoded `externalSubrequestBudget` in `DemoConfig`.
-- **Full tier:** Requires Workers Paid plan. `settings.exports.enabled` must be `false` until Kripa sign-off.
-- **Export:** Excel workbook with provenance per field, attribution sheet, filtered by status (`qualified` + `scored` + `below_floor`).
-- **Audit:** `exports` table logs every export (actor, filters, row count). `deliveries` table tracks delivered company_keys for `includePreviouslyDelivered` toggle.
+- **Demo tier cap:** ≤45 external subrequests per Workflow instance (Cloudflare Free limit). Hardcoded `externalSubrequestBudget` in `DemoConfig`. New runs default to `demo`.
+- **Full tier:** Requires Workers Paid plan; preserved as code and shown disabled in the UI on Free.
+- **Export:** Excel workbook with provenance per field, `Sources` attribution sheet, and attribution note in row 1; server selects `scored` + `qualified` prospects only (rejected/below_floor/not_scored excluded), applies delivered/suppression filters, and caps at 5,000 rows. Admin-only and gated by `settings.exports.enabled` (enabled for the demo at config v6; Kripa sign-off pending).
+- **Audit:** `exports` table logs every export (actor, filters, row count). `deliveries` table tracks delivered company_keys for `includePreviouslyDelivered` toggle. Settings changes emit `settings_updated` / `exports_toggled` / `settings_approved` events.
+- **Config approval:** remote demo settings config v6 has `approved=0`, `provisional=1`; rubric/retention sign-offs remain pending with Kripa.
 
 ---
 
@@ -320,9 +344,9 @@ label = score >= high ? "High" : score >= medium ? "Medium" : "Low"
 
 | Stage | Prerequisite | Description |
 |-------|--------------|-------------|
-| Phase 6 (Full Run) | Workers Paid confirmed + Kripa sign-off + `settings.exports.enabled=false` | Full-tier Chennai run (all categories, maxResultsPerCategory 55→70) |
+| Phase 6 (Full Run) | Workers Paid confirmed + Kripa full-tier sign-off (exports setting as agreed) | Full-tier Chennai run (all categories, maxResultsPerCategory 55→70) |
 | Phase 7 (Handover) | Demo complete | `docs/HANDOVER.md` with identifiers only (no secrets) |
 
 ---
 
-*Generated from codebase state as of 2026-12-18. See `git log --oneline -20` for recent changes.*
+*Updated from codebase state and remote deployment as of 2026-12-22. See `git log --oneline -20` for recent changes.*

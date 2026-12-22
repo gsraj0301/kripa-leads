@@ -1,7 +1,7 @@
 # PLAN — Kripa Lead Discovery and Qualification
 
-Status: M1-M7 deployed at `leads.kripa.tech` (Worker version `fd566e70-80af-48b5-ab46-b3b1cced83b9`). Migrations `0001`–`0007` applied remotely. Exports remain gated behind `settings.exports.enabled` (default off, pending Kripa sign-off).
-Last updated: 2026-12-12.
+Status: M1–M7 deployed at `leads.kripa.tech` (Worker version `cba72e16-d30b-4f41-aaf4-fe707f7b4449`). Migrations `0001`–`0008` applied remotely. Excel exports are enabled for the demo at settings config v6 (2026-12-22); admin-gated, Kripa sign-off still pending.
+Last updated: 2026-12-22.
 
 ## 1. Objective
 
@@ -23,8 +23,8 @@ No outreach is sent. No lead is auto-qualified. No prospect is contacted by the 
 | Hosting | Cloudflare Workers; single Worker serving API, Workflows, and static assets. Demo tier runs on Free (50 external subrequests per Workflow instance); Full tier requires Workers Paid (10,000/instance). See section 16. |
 | Discovery | Geoapify Places + Place Details + Geocoding. Free plan. No Google Places. |
 | Frontend | React + TypeScript + Vite + Tailwind. Normal browser app, not a PWA. |
-| Auth | Cloudflare Access, One-time PIN (no external IdP). JWT validated with `jose`. |
-| Storage | D1 only. No R2. Six tables. |
+| Auth | Cloudflare Access, One-time PIN (no external IdP). JWT validated with `jose`. Roles (admin/reviewer) derived from `ADMIN_EMAILS`. |
+| Storage | D1 only. No R2. Seven tables. |
 | Scoring | Two scores: Fit and Contactability, 0-100 each. No composite. |
 | Scoring engine | Groq extracts tags and quotes; pure code computes scores. |
 | Export | Client-side SheetJS CE, cap 5,000 rows. No server archive. |
@@ -56,7 +56,7 @@ spikes/geoapify_probe.mjs  M0 only, not production code
 
 ## 4. Data model
 
-Six tables. All configuration lives in `settings`; nothing scoring-related is hardcoded.
+Seven tables. All configuration lives in `settings`; nothing scoring-related is hardcoded.
 
 ### `runs`
 `id`, `area`, `resolved_place_id`, `resolved_area_label`, `segment_ids_json`, `include_previously_delivered`, `plan_json`, `segments_snapshot_json`, `scoring_snapshot_json`, `scoring_config_version`, `status` (`draft|planned|approved|discovering|enriching|scoring|review|exported|failed|paused`), `counts_json`, `created_at`, `approved_at`, `approved_by`.
@@ -79,6 +79,9 @@ Six tables. All configuration lives in `settings`; nothing scoring-related is ha
 
 ### `exports`
 `id`, `run_id`, `row_count`, `created_at`, `actor_email`.
+
+### `do_not_contact`
+`company_key`, `reason`, `requested_at`, `requested_by`, `expires_at`. Checked at export and at discovery; populated by prospect rejection.
 
 ## 5. Pipeline
 
@@ -226,11 +229,13 @@ Sheets: `Prospects` (attribution note in row 1; Fit and Contactability scores an
 
 Shortfall: if valid prospects are below the requested target, report the gap and offer widening options (expand area, add categories, lower the floor). Never pad.
 
-On export, server records `exports`, upserts `deliveries`, and sets `run.status = exported`.
+On export, server records `exports`, upserts `deliveries`, and sets `run.status = exported`. Admin-only and gated by `settings.exports.enabled`; enabled for the demo at config v6 on 2026-12-22. Remote config remains provisional (`approved=0`, `provisional=1`). Server export includes `scored` + `qualified` prospects only, applies delivered/suppression filters, and caps at 5,000 rows.
 
 ## 11. Auth
 
 Cloudflare Access in front of `leads.kripa.tech`. One-time PIN for the initial user set; no external IdP. The Worker validates `Cf-Access-Jwt-Assertion` with `jose` against `https://<team>.cloudflareaccess.com/cdn-cgi/access/certs`, checking issuer and `CF_ACCESS_AUD`. `ctx.access` is not used because static assets are served by the same Worker. Every mutation records `actor_email` from the verified JWT.
+
+Roles: `ADMIN_EMAILS` (comma-separated Worker var, lowercase match; currently `rgoutham@kripa.tech,surya@kripa.tech`) grants admin. Admins mutate/approve settings and download exports; reviewers (any other authenticated Access user) can plan/start runs, review/edit contacts, approve/reject/reset, and preview exports. `/api/me` returns `{ actor, role, logoutUrl }`. Settings page is hidden from reviewers and admin-only routes enforced with `requireAdmin`. Security headers are set on all responses (`nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy`, `Permissions-Policy`). Cloudflare Access application policy must still allow each intended Kripa staff email manually.
 
 ## 12. Retention, privacy, legal
 
@@ -343,7 +348,7 @@ Implemented and deployed:
 
 ### M6 — Export
 
-Implemented and deployed, gated behind `settings.exports.enabled` (default off pending Kripa sign-off): client xlsx with attribution and provenance; deliveries write; include-previously-delivered toggle; exports audit; shortfall and widening options.
+Implemented and deployed, admin-only and gated behind `settings.exports.enabled`: client xlsx with attribution and provenance; deliveries write; include-previously-delivered toggle; exports audit; shortfall and widening options. Enabled for the demo at config v6 on 2026-12-22.
 
 ### M7 — Calibration and hardening
 
@@ -351,7 +356,7 @@ Kripa labels ~20 prospects good/bad. Present as a sanity check, not proof: 70% t
 
 ## 14. Open questions
 
-1. Access allowlist: `gsraj0301@gmail.com` is configured; add Kripa's users before rollout.
+1. Access allowlist: `ADMIN_EMAILS` currently allows `rgoutham@kripa.tech` and `surya@kripa.tech`; confirm all intended Kripa staff emails are also allowed in the Cloudflare Access application policy.
 2. Kripa sign-off on Geoapify terms and attribution wording.
 3. Kripa sign-off on the Groq commercial-use reading.
 4. Post-MVP: choose a CA-firm data source (ICAI directory access or a licensed provider); segment is parked until then.
@@ -388,6 +393,9 @@ Kripa labels ~20 prospects good/bad. Present as a sanity check, not proof: 70% t
 | 2026-12-12 | Demo tier + manufacturer segment | Migrations `0004`–`0007` applied; demo presets 2 categories, 5 place-details, ≤5 websites, ≤4 extractions; manufacturer/trade categories interleaved; 103 tests; Worker `52e72218-527b-4f32-8c4e-e66d32f73efe`. |
 | 2026-12-12 | Non-root homepage evidence | `classifyPageKind`/`isEvidencePage` accept `/home`, `/index.*`, and URLs matching `websiteFinalUrl`; 107 tests; Worker `60a9e02b-8e38-4155-9f1e-c19f91963c0a`. |
 | 2026-12-12 | UI + not-scored detail fixes | Source URL interpolation fixed; unscorable prospects get per-fact reason detail; tag pluralization fixed; 110 tests; Worker `fd566e70-80af-48b5-ab46-b3b1cced83b9`. |
+| 2026-12-22 | Migration 0008 + public-sector/large-group flags | Migration `0008_public_sector_large_group.sql` applied remotely; seven D1 tables; quote-verified public-sector affiliation and large-group negative flags added. |
+| 2026-12-22 | Routed web app + role split | Web app split into Dashboard, New run, Runs, Run detail, Settings (admin only), and Not found pages; react-router-dom 6; `ADMIN_EMAILS` role enforcement via `requireAdmin`; `/api/me` returns role + Access logout URL; security headers; 138 tests across 9 files; typecheck, build:web, smoke pass. |
+| 2026-12-22 | Deploy + exports enabled for demo | Worker `cba72e16-d30b-4f41-aaf4-fe707f7b4449`; settings config v6 `exports.enabled=true` with `settings_updated` and `exports_toggled` audit events; config remains provisional (`approved=0`); remote demo includes migrations `0001`–`0008`. |
 
 ## 16. Deployment tiers (Demo / Full)
 
@@ -407,3 +415,14 @@ The Cloudflare Workers Free plan caps external subrequests at **50 per Workflow 
 Both tiers share `@kripa/shared`, `@kripa/db`, and `@kripa/workflows`. The Full tier is preserved as the production path and shown as a placeholder requiring Workers Paid; nothing scoring-related is hardcoded. A hard `externalSubrequestBudget` guard (default 45) wraps injected `fetch` and stops a demo run gracefully if the budget is reached.
 
 See `NEW_PLAN.md` for the tier design record, caps, migrations `0004`–`0007`, and acceptance criteria.
+
+## 17. Current deployed state (2026-12-22)
+
+- Worker `leads-kripa` version `cba72e16-d30b-4f41-aaf4-fe707f7b4449` on `leads.kripa.tech`; D1 `leads-kripa`; migrations `0001`–`0008`.
+- Runtime: Node 24.13.1 (`.nvmrc`), Wrangler 4.176.0, TypeScript ESM workspaces; 138 unit tests across 9 files.
+- Web app: React 18 + React Router 6 + Vite 5 + Tailwind; pages Dashboard (`/`), New run (`/runs/new`), Runs (`/runs`), Run detail (`/runs/:id`), Settings (`/settings`, admin only), Not found.
+- Roles: `ADMIN_EMAILS` grants settings mutation/approval and export downloads; other Access-authenticated users review/plan/start runs. Cloudflare Access remains the authentication layer; no custom password system.
+- Exports: enabled for the demo at config v6 (`exports.enabled=true`), admin-only, with `settings_updated` and `exports_toggled` audit events. `approved=0`, `provisional=1`; Kripa sign-off on commercial terms, final rubric, and retention still pending.
+- Access application policy must be confirmed manually to allow all intended Kripa staff emails.
+- Demo mode remains default (`≤45` external subrequests per Workflow instance); Full tier requires Workers Paid.
+- Required configuration: Worker secrets `GEOAPIFY_API_KEY`, `GROQ_API_KEY`, `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD`; vars `ENVIRONMENT=production`, `AUTH_DEV_BYPASS=false`, `ADMIN_EMAILS`. Never commit secrets or `.dev.vars`.

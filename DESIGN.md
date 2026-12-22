@@ -64,6 +64,13 @@ Every interactive component: default, hover, focus, active, disabled, loading, e
 
 Product register (design serves the product). Earned familiarity over surprise. Consistency screen-to-screen is a virtue; delight saved for moments.
 
+## Application shell
+
+- **Routes:** Dashboard `/`, New run `/runs/new`, Runs `/runs`, Run detail `/runs/:id`, Settings `/settings` (admin only; hidden from reviewers), Not found.
+- **Shared chrome:** `Layout` provides the sticky navbar, footer attribution, and signed-in role indicator; `Modal` handles confirmations; `ExplainPanel` presents component-level score evidence, verified quotes, and watch-outs.
+- **Patterns:** review cards and inline editing for prospects, status/band chips in mono labels, staged progress for runs, a three-step New run wizard, and admin Settings sections with an explicit confirmation step for changes.
+- **Role-aware UI:** hide admin-only navigation and controls from reviewers, but always pair that with server-side `requireAdmin` checks; never rely on the UI alone for authorization.
+
 ## Alignment to kripa.tech
 
 Navbar: sticky, blur backdrop, hairline bottom rule, Fraunces brand mark + Karla links, gold CTA button. Hero: dark teal bg, gold radial accent, serif H1, mono facts. Sections: ivory/alt-surface bands, hairline cards, mono eyebrow tags, numbered process steps where sequence matters. Dark mode mirrors light with teal-900 page and ink→EDE7DA.

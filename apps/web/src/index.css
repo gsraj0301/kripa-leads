@@ -633,6 +633,7 @@ a {
 
 /* App shell */
 .app-nav-inner {
+  justify-content: flex-start;
   gap: 20px;
 }
 .app-nav-links {

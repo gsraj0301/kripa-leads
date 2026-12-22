@@ -1,6 +1,6 @@
 # PLAN — Kripa Lead Discovery and Qualification
 
-Status: M1–M7 deployed at `leads.kripa.tech` (Worker version `cba72e16-d30b-4f41-aaf4-fe707f7b4449`). Migrations `0001`–`0008` applied remotely. Excel exports are enabled for the demo at settings config v6 (2026-12-22); admin-gated, Kripa sign-off still pending.
+Status: M1–M7 deployed at `leads.kripa.tech` (Worker version `3c62e9d1-c89c-405c-836e-e6992c438c1b`). Migrations `0001`–`0008` applied remotely. Excel exports are enabled for the demo at settings config v6 (2026-12-22); admin-gated, Kripa sign-off still pending.
 Last updated: 2026-12-22.
 
 ## 1. Objective
@@ -235,7 +235,7 @@ On export, server records `exports`, upserts `deliveries`, and sets `run.status 
 
 Cloudflare Access in front of `leads.kripa.tech`. One-time PIN for the initial user set; no external IdP. The Worker validates `Cf-Access-Jwt-Assertion` with `jose` against `https://<team>.cloudflareaccess.com/cdn-cgi/access/certs`, checking issuer and `CF_ACCESS_AUD`. `ctx.access` is not used because static assets are served by the same Worker. Every mutation records `actor_email` from the verified JWT.
 
-Roles: `ADMIN_EMAILS` (comma-separated Worker var, lowercase match; currently `rgoutham@kripa.tech,surya@kripa.tech`) grants admin. Admins mutate/approve settings and download exports; reviewers (any other authenticated Access user) can plan/start runs, review/edit contacts, approve/reject/reset, and preview exports. `/api/me` returns `{ actor, role, logoutUrl }`. Settings page is hidden from reviewers and admin-only routes enforced with `requireAdmin`. Security headers are set on all responses (`nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy`, `Permissions-Policy`). Cloudflare Access application policy must still allow each intended Kripa staff email manually.
+Roles: `ADMIN_EMAILS` (comma-separated Worker var, lowercase match; currently `rgoutham@kripa.tech,surya@kripa.tech,gsurya@swasthicomputers.com`) grants admin. Admins mutate/approve settings and download exports; reviewers (any other authenticated Access user) can plan/start runs, review/edit contacts, approve/reject/reset, and preview exports. `/api/me` returns `{ actor, role, logoutUrl }`. Settings page is hidden from reviewers and admin-only routes enforced with `requireAdmin`. Security headers are set on all responses (`nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy`, `Permissions-Policy`). Cloudflare Access application policy must still allow each intended Kripa staff email manually.
 
 ## 12. Retention, privacy, legal
 
@@ -356,7 +356,7 @@ Kripa labels ~20 prospects good/bad. Present as a sanity check, not proof: 70% t
 
 ## 14. Open questions
 
-1. Access allowlist: `ADMIN_EMAILS` currently allows `rgoutham@kripa.tech` and `surya@kripa.tech`; confirm all intended Kripa staff emails are also allowed in the Cloudflare Access application policy.
+1. Access allowlist: `ADMIN_EMAILS` currently allows `rgoutham@kripa.tech`, `surya@kripa.tech`, and `gsurya@swasthicomputers.com`; confirm all intended Kripa staff emails are also allowed in the Cloudflare Access application policy.
 2. Kripa sign-off on Geoapify terms and attribution wording.
 3. Kripa sign-off on the Groq commercial-use reading.
 4. Post-MVP: choose a CA-firm data source (ICAI directory access or a licensed provider); segment is parked until then.
@@ -396,6 +396,7 @@ Kripa labels ~20 prospects good/bad. Present as a sanity check, not proof: 70% t
 | 2026-12-22 | Migration 0008 + public-sector/large-group flags | Migration `0008_public_sector_large_group.sql` applied remotely; seven D1 tables; quote-verified public-sector affiliation and large-group negative flags added. |
 | 2026-12-22 | Routed web app + role split | Web app split into Dashboard, New run, Runs, Run detail, Settings (admin only), and Not found pages; react-router-dom 6; `ADMIN_EMAILS` role enforcement via `requireAdmin`; `/api/me` returns role + Access logout URL; security headers; 138 tests across 9 files; typecheck, build:web, smoke pass. |
 | 2026-12-22 | Deploy + exports enabled for demo | Worker `cba72e16-d30b-4f41-aaf4-fe707f7b4449`; settings config v6 `exports.enabled=true` with `settings_updated` and `exports_toggled` audit events; config remains provisional (`approved=0`); remote demo includes migrations `0001`–`0008`. |
+| 2026-12-22 | Admin email + navbar alignment | `ADMIN_EMAILS` adds `gsurya@swasthicomputers.com`; app navbar brand/nav anchored left with user controls right; Worker `3c62e9d1-c89c-405c-836e-e6992c438c1b`; 138 tests pass. |
 
 ## 16. Deployment tiers (Demo / Full)
 
@@ -418,7 +419,7 @@ See `NEW_PLAN.md` for the tier design record, caps, migrations `0004`–`0007`, 
 
 ## 17. Current deployed state (2026-12-22)
 
-- Worker `leads-kripa` version `cba72e16-d30b-4f41-aaf4-fe707f7b4449` on `leads.kripa.tech`; D1 `leads-kripa`; migrations `0001`–`0008`.
+- Worker `leads-kripa` version `3c62e9d1-c89c-405c-836e-e6992c438c1b` on `leads.kripa.tech`; D1 `leads-kripa`; migrations `0001`–`0008`.
 - Runtime: Node 24.13.1 (`.nvmrc`), Wrangler 4.176.0, TypeScript ESM workspaces; 138 unit tests across 9 files.
 - Web app: React 18 + React Router 6 + Vite 5 + Tailwind; pages Dashboard (`/`), New run (`/runs/new`), Runs (`/runs`), Run detail (`/runs/:id`), Settings (`/settings`, admin only), Not found.
 - Roles: `ADMIN_EMAILS` grants settings mutation/approval and export downloads; other Access-authenticated users review/plan/start runs. Cloudflare Access remains the authentication layer; no custom password system.

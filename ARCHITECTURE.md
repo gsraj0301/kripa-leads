@@ -217,7 +217,7 @@ label = score >= high ? "High" : score >= medium ? "Medium" : "Low"
 - **Cloudflare Access** JWT validation via remote JWKS (`{teamDomain}/cdn-cgi/access/certs`).
 - `requireActor` middleware on all `/api/*` except `/health`.
 - Dev bypass only when `AUTH_DEV_BYPASS=true` AND `ENVIRONMENT=development`.
-- Actor = `{ email, mode: "access" | "dev" }` stored in `c.get("actor")`; role derived from `ADMIN_EMAILS` Worker var via `requireAdmin` / `isAdminActor` (lowercase email match). `ADMIN_EMAILS` currently allows `rgoutham@kripa.tech` and `surya@kripa.tech`.
+- Actor = `{ email, mode: "access" | "dev" }` stored in `c.get("actor")`; role derived from `ADMIN_EMAILS` Worker var via `requireAdmin` / `isAdminActor` (lowercase email match). `ADMIN_EMAILS` currently allows `rgoutham@kripa.tech`, `surya@kripa.tech`, and `gsurya@swasthicomputers.com`.
 - Admin/reviewer split: admins mutate/approve settings and download exports; reviewers can plan/start runs, review/edit contacts, and preview exports. `/api/me` returns `{ actor, role, logoutUrl }`.
 - Authenticated unknown `/api/*` → 404. Unauthenticated `/api/*` (except `/health`) → 401.
 - Security headers on all responses: `x-content-type-options: nosniff`, `x-frame-options: DENY`, `referrer-policy: strict-origin-when-cross-origin`, `permissions-policy: camera=(), microphone=(), geolocation=()`.
@@ -229,14 +229,14 @@ label = score >= high ? "High" : score >= medium ? "Medium" : "Low"
 
 | Environment | Wrangler | Domain | D1 | Workers Paid |
 |-------------|----------|--------|-----|--------------|
-| Production  | Worker `leads-kripa` (version `cba72e16-d30b-4f41-aaf4-fe707f7b4449`) | `leads.kripa.tech` | `leads-kripa` (D1, ID `2ffe66f7-048a-488a-8e4d-abd45fb45097`) | Required for Full tier |
+| Production  | Worker `leads-kripa` (version `3c62e9d1-c89c-405c-836e-e6992c438c1b`) | `leads.kripa.tech` | `leads-kripa` (D1, ID `2ffe66f7-048a-488a-8e4d-abd45fb45097`) | Required for Full tier |
 | Staging/Local | `wrangler dev` | `localhost:8787` | Local D1 (`.wrangler/state`) | Free (demo ≤45 subreq) |
 
 Runtime: Node 24.13.1 (`.nvmrc`), Wrangler 4.176.0, TypeScript ESM workspaces.
 
 **Secrets (never in repo):** `GEOAPIFY_API_KEY`, `GROQ_API_KEY`, `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD`, `AUTH_DEV_BYPASS`, `DEV_ACTOR_EMAIL`.
 
-**Vars (`wrangler.jsonc`):** `ENVIRONMENT=production`, `AUTH_DEV_BYPASS=false`, `ADMIN_EMAILS=rgoutham@kripa.tech,surya@kripa.tech` (compared lowercase).
+**Vars (`wrangler.jsonc`):** `ENVIRONMENT=production`, `AUTH_DEV_BYPASS=false`, `ADMIN_EMAILS=rgoutham@kripa.tech,surya@kripa.tech,gsurya@swasthicomputers.com` (compared lowercase).
 
 **Settings** stored in D1 `settings` table (config_json + config_version). `ensureSettings` parses with Zod defaults. `config_version` incremented on each PUT. Remote demo config is at **v6** with `exports.enabled=true`, `approved=0`, `provisional=1` (exports enabled for the demo; Kripa sign-off still pending).
 

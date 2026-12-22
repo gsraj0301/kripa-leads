@@ -2,7 +2,7 @@
 
 A lead discovery and qualification tool for Kripa Associates that finds businesses in a chosen area, enriches them from their own websites, scores them on two separate axes (Fit and Contactability), and exports a reviewed Excel sheet. It does not send outreach — nothing auto-qualifies and nothing auto-contacts.
 
-**Current deployment:** `https://leads.kripa.tech` behind Cloudflare Access (Worker version `cba72e16-d30b-4f41-aaf4-fe707f7b4449`). Migrations `0001`–`0008` applied remotely. Excel exports are enabled for the demo configuration (config v6) and admin-gated.
+**Current deployment:** `https://leads.kripa.tech` behind Cloudflare Access (Worker version `3c62e9d1-c89c-405c-836e-e6992c438c1b`). Migrations `0001`–`0008` applied remotely. Excel exports are enabled for the demo configuration (config v6) and admin-gated.
 
 ## Tech stack
 
@@ -28,7 +28,7 @@ scripts/         smoke-local.sh local D1 + Worker smoke test
 ## Roles and access
 
 - **Authentication:** Cloudflare Access (OTP/JWT) remains in front of the app. The Worker validates the Access JWT and returns `role` plus an Access logout URL from `/api/me`.
-- **Admin vs reviewer:** `ADMIN_EMAILS` is a comma-separated Worker var (currently `rgoutham@kripa.tech,surya@kripa.tech`).
+- **Admin vs reviewer:** `ADMIN_EMAILS` is a comma-separated Worker var (currently `rgoutham@kripa.tech,surya@kripa.tech,gsurya@swasthicomputers.com`).
   - **Admin:** everything a reviewer can do, plus change/approve Settings and download Excel exports.
   - **Reviewer:** plan and start runs, review prospects, edit contacts, approve/reject/reset, and preview export rows. Settings is hidden.
 - Local development treats the dev-bypass actor as admin when `ENVIRONMENT=development` and `AUTH_DEV_BYPASS=true`.

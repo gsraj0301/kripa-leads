@@ -32,6 +32,6 @@
   "vars": {
     "ENVIRONMENT": "production",
     "AUTH_DEV_BYPASS": "false",
-    "ADMIN_EMAILS": "rgoutham@kripa.tech,surya@kripa.tech"
+    "ADMIN_EMAILS": "rgoutham@kripa.tech,surya@kripa.tech,gsurya@swasthicomputers.com"
   }
 }

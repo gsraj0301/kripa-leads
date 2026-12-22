@@ -1,7 +1,7 @@
 import { createRemoteJWKSet, jwtVerify, type JWTVerifyGetKey } from "jose";
 import type { MiddlewareHandler } from "hono";
 import { HttpError } from "./http";
-import { isDevBypass, readAccessConfig, type AppEnv } from "./env";
+import { isDevBypass, normalizeTeamDomain, readAccessConfig, type AppEnv, type Env } from "./env";
 
 const remoteKeySets = new Map<string, ReturnType<typeof createRemoteJWKSet>>();
 
@@ -71,5 +71,36 @@ export const requireActor: MiddlewareHandler<AppEnv> = async (c, next) => {
   }
 
   c.set("actor", { email, mode: "access" });
+  await next();
+};
+
+export function parseAdminEmails(raw: string | undefined): Set<string> {
+  return new Set(
+    (raw ?? "")
+      .split(",")
+      .map((email) => email.trim().toLowerCase())
+      .filter(Boolean),
+  );
+}
+
+export function isAdminActor(env: Env, actor: { email: string; mode: "access" | "dev" }): boolean {
+  if (actor.mode === "dev" && isDevBypass(env)) return true;
+  return parseAdminEmails(env.ADMIN_EMAILS).has(actor.email.trim().toLowerCase());
+}
+
+export function accessLogoutUrl(env: Env): string | null {
+  const access = readAccessConfig(env);
+  if (!access) return null;
+  return `${normalizeTeamDomain(access.teamDomain)}/cdn-cgi/access/logout`;
+}
+
+export const requireAdmin: MiddlewareHandler<AppEnv> = async (c, next) => {
+  const actor = c.get("actor");
+  if (!actor) {
+    throw new HttpError(401, "unauthenticated", "Sign in to continue.");
+  }
+  if (!isAdminActor(c.env, actor)) {
+    throw new HttpError(403, "admin_required", "Only an admin can perform this action.");
+  }
   await next();
 };

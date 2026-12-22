@@ -6,6 +6,7 @@ export interface Env {
   DEV_ACTOR_EMAIL?: string;
   CF_ACCESS_TEAM_DOMAIN?: string;
   CF_ACCESS_AUD?: string;
+  ADMIN_EMAILS?: string;
   GEOAPIFY_API_KEY?: string;
   GROQ_API_KEY?: string;
   LEAD_RUN_WORKFLOW?: Workflow<{ runId: string }>;

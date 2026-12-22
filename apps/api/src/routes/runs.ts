@@ -41,6 +41,7 @@ import {
 } from "@kripa/shared";
 import type { AppEnv } from "../env";
 import { HttpError } from "../http";
+import { requireAdmin } from "../auth";
 
 export const runRoutes = new Hono<AppEnv>();
 
@@ -308,7 +309,7 @@ function serverExportFilename(run: { areaText?: string | null; createdAt?: strin
   return `kripa-leads-${safe}-${day}.xlsx`;
 }
 
-runRoutes.post("/runs/:id/export", async (c) => {
+runRoutes.post("/runs/:id/export", requireAdmin, async (c) => {
   const settings = await ensureSettings(c.env.DB);
   if (!settings.exports.enabled) {
     throw new HttpError(

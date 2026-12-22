@@ -18,6 +18,8 @@ export const MeResponseSchema = z.object({
     email: z.string().email(),
     mode: z.enum(["access", "dev"]),
   }),
+  role: z.enum(["admin", "reviewer"]),
+  logoutUrl: z.string().url().nullable(),
 });
 
 export const SegmentsResponseSchema = z.object({

@@ -69,7 +69,9 @@ curl -sf "${BASE}/api/me" | node -e '
 let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{
   const j=JSON.parse(s);
   if(!j.actor?.email) throw new Error("missing actor");
-  console.log("actor:", j.actor.email, "("+j.actor.mode+")");
+  if(j.role!=="admin") throw new Error("expected dev bypass admin role, got "+j.role);
+  if(j.logoutUrl!==null) throw new Error("expected no logout URL in dev mode");
+  console.log("actor:", j.actor.email, "("+j.actor.mode+", "+j.role+")");
 });'
 
 curl -sf "${BASE}/api/segments" | node -e '

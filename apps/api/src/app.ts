@@ -15,6 +15,10 @@ export function createApp() {
   app.use("*", async (c, next) => {
     const requestId = c.req.header("x-request-id")?.trim() || crypto.randomUUID();
     c.set("requestId", requestId);
+    c.header("x-content-type-options", "nosniff");
+    c.header("x-frame-options", "DENY");
+    c.header("referrer-policy", "strict-origin-when-cross-origin");
+    c.header("permissions-policy", "camera=(), microphone=(), geolocation=()");
     await next();
     c.header("x-request-id", requestId);
   });

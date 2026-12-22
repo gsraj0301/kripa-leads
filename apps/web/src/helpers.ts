@@ -2,19 +2,37 @@ import type { Prospect, Run } from "@kripa/shared";
 
 export class ApiRequestError extends Error {
   status: number;
-  constructor(status: number, message: string) {
+  code?: string;
+  details?: unknown;
+  constructor(status: number, message: string, code?: string, details?: unknown) {
     super(message);
     this.status = status;
+    this.code = code;
+    this.details = details;
+  }
+}
+
+export async function readErrorBody(response: Response): Promise<{
+  message: string;
+  code?: string;
+  details?: unknown;
+}> {
+  try {
+    const body = (await response.json()) as {
+      error?: { message?: string; code?: string; details?: unknown };
+    };
+    return {
+      message: body.error?.message ?? `Request failed (${response.status}).`,
+      code: body.error?.code,
+      details: body.error?.details,
+    };
+  } catch {
+    return { message: `Request failed (${response.status}).` };
   }
 }
 
 export async function readError(response: Response): Promise<string> {
-  try {
-    const body = (await response.json()) as { error?: { message?: string } };
-    return body.error?.message ?? `Request failed (${response.status}).`;
-  } catch {
-    return `Request failed (${response.status}).`;
-  }
+  return (await readErrorBody(response)).message;
 }
 
 export async function apiJson<T>(url: string, init?: RequestInit): Promise<T> {
@@ -24,13 +42,14 @@ export async function apiJson<T>(url: string, init?: RequestInit): Promise<T> {
   }
   const response = await fetch(url, { ...init, headers });
   if (!response.ok) {
-    let message = await readError(response);
+    const parsed = await readErrorBody(response);
+    let message = parsed.message;
     if (response.status === 401) {
       message = "Your session has expired. Sign in again through Cloudflare Access.";
     } else if (response.status === 403) {
       message = message || "You do not have permission for this action.";
     }
-    throw new ApiRequestError(response.status, message);
+    throw new ApiRequestError(response.status, message, parsed.code, parsed.details);
   }
   if (response.status === 204) return undefined as T;
   return (await response.json()) as T;
@@ -53,6 +72,8 @@ export function runStatusLabel(status: string): string {
   switch (status) {
     case "planned":
       return "Ready to start";
+    case "queued":
+      return "Queued for next reset";
     case "discovering":
       return "Finding businesses";
     case "enriching":
@@ -62,7 +83,7 @@ export function runStatusLabel(status: string): string {
     case "running":
       return "Running";
     case "paused":
-      return "Paused";
+      return "Paused for AI budget";
     case "completed":
       return "Completed";
     case "exported":
@@ -82,7 +103,7 @@ export function runStatusChipClass(status: string): string {
   if (status === "discovering" || status === "enriching" || status === "scoring" || status === "running") {
     return "chip chip-brand";
   }
-  if (status === "planned") return "chip chip-warn";
+  if (status === "planned" || status === "queued" || status === "paused") return "chip chip-warn";
   return "chip chip-neutral";
 }
 
@@ -133,12 +154,22 @@ export function hasReviewableProspects(run: Run): boolean {
 
 export function isRunActive(status: string): boolean {
   return (
-    status === "planned" ||
     status === "discovering" ||
     status === "enriching" ||
     status === "scoring" ||
     status === "running"
   );
+}
+
+export function isRunWaiting(status: string): boolean {
+  return status === "planned" || status === "queued" || status === "paused";
+}
+
+export function runPollMs(statuses: string[]): number | null {
+  if (statuses.some((status) => isRunActive(status))) return 3000;
+  if (statuses.includes("queued")) return 15000;
+  if (statuses.includes("paused")) return 60000;
+  return null;
 }
 
 export function scoringEmailOf(prospect: Prospect): string | null {

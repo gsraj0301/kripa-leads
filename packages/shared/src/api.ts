@@ -44,13 +44,16 @@ export const RunCreateSchema = z.object({
   resolvedLabel: z.string().trim().min(1).max(300),
   segmentIds: z.array(z.string().min(1)).min(1),
   includePreviouslyDelivered: z.boolean().default(false),
-  mode: z.enum(["demo", "full"]).default("demo"),
+  mode: z.enum(["demo", "full"]).optional(),
+  queueIfInsufficient: z.boolean().default(false),
   boundary: BoundarySchema.optional(),
   geocodeCredits: z.number().int().min(0).max(100).default(0),
 });
 
 export const RunResponseSchema = z.object({ run: RunSchema });
 export const RunListResponseSchema = z.object({ runs: z.array(RunSchema) });
+export const RunCancelSchema = z.object({ note: z.string().trim().max(500).optional() });
+export const StartRunSchema = z.object({ queueIfInsufficient: z.boolean().default(false) });
 export const ProspectListResponseSchema = z.object({ prospects: z.array(ProspectSchema) });
 export const ProspectResponseSchema = z.object({ prospect: ProspectSchema });
 

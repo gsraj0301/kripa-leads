@@ -26,6 +26,9 @@
       "class_name": "LeadRunWorkflow"
     }
   ],
+  "triggers": {
+    "crons": ["* * * * *"]
+  },
   "observability": {
     "enabled": true
   },

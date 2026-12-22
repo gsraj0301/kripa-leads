@@ -74,6 +74,22 @@ export function RunsPage() {
                     <div className="mt-1 text-xs text-[color:var(--text-dim)]">
                       {run.resolvedLabel ?? "Area"} · {formatDate(run.createdAt)}
                     </div>
+                    {run.status === "queued" && (
+                      <div className="mt-1 text-xs text-[color:var(--text-dim)]">
+                        {run.queueRequiredCredits !== null
+                          ? `Needs up to ${run.queueRequiredCredits} credits · `
+                          : ""}
+                        Starts automatically
+                        {run.nextAttemptAt ? ` after ${formatDate(run.nextAttemptAt)}` : " when budget is available"}
+                        {run.queueLastError ? ` · ${run.queueLastError}` : ""}
+                      </div>
+                    )}
+                    {run.status === "paused" && (
+                      <div className="mt-1 text-xs text-[color:var(--text-dim)]">
+                        {run.pauseReason ?? "Paused for the daily AI allowance."}
+                        {run.pausedUntil ? ` Resumes around ${formatDate(run.pausedUntil)}.` : ""}
+                      </div>
+                    )}
                   </div>
                   <Link to={`/runs/${run.id}`} className="btn btn-brand btn-sm">
                     Open run

@@ -9,6 +9,7 @@ import {
   isEnterpriseCandidate,
   isValidCandidate,
   interleaveByCategory,
+  nextUtcReset,
   prioritizeDiscoveryCategories,
   BoundarySchema,
   partitionByBoundary,
@@ -18,13 +19,16 @@ import {
   type Segment,
 } from "@kripa/shared";
 import {
+  ensureBudgetDay,
   ensureSettings,
-  getCreditsUsedOnDate,
   getDeliveredCompanyKeys,
+  getGeoapifyDailyUsage,
+  getRunBudgetHold,
   getRun,
   getSuppressedKeys,
   insertEvent,
   insertProspects,
+  recordRunGeoapifySpend,
   updateRunCounts,
   type ProspectInsert,
 } from "@kripa/db";
@@ -122,11 +126,27 @@ export async function discoverRun(
 
   const now = options.now ?? (() => new Date());
   const today = now().toISOString().slice(0, 10);
-  const priorCredits = await getCreditsUsedOnDate(env.DB, today);
-  const remaining = settings.discovery.dailyCreditBudget - priorCredits;
-  if (remaining <= 0) {
+  const hold = await getRunBudgetHold(env.DB, runId);
+  let ledgerDay = today;
+  let creditLimit: number;
+  if (hold) {
+    ledgerDay = hold.day;
+    creditLimit = hold.amount;
+  } else {
+    await ensureBudgetDay(env.DB, today, {
+      seedCurrentDay: today === new Date().toISOString().slice(0, 10),
+      now: now(),
+    });
+    const usage = await getGeoapifyDailyUsage(env.DB, {
+      day: today,
+      dailyBudget: settings.discovery.dailyCreditBudget,
+      resetsAt: nextUtcReset(now()),
+    });
+    creditLimit = usage.available;
+  }
+  if (creditLimit <= 0) {
     throw new Error(
-      `Daily Geoapify budget is exhausted: ${priorCredits}/${settings.discovery.dailyCreditBudget} credits used.`,
+      `Daily Geoapify budget is exhausted or fully held for other runs (${settings.discovery.dailyCreditBudget} daily limit).`,
     );
   }
 
@@ -136,46 +156,65 @@ export async function discoverRun(
     sleep: options.sleep,
     now: options.now ? () => options.now!().getTime() : undefined,
     minIntervalMs: settings.discovery.minIntervalMs,
-    creditLimit: remaining,
+    creditLimit,
   });
+  let recordedCredits = 0;
+  const flushCredits = async () => {
+    const delta = client.creditsUsed - recordedCredits;
+    if (delta <= 0) return;
+    await recordRunGeoapifySpend(env.DB, {
+      runId,
+      day: ledgerDay,
+      amount: delta,
+      now: now(),
+    });
+    recordedCredits = client.creditsUsed;
+  };
 
   const places = new Map<string, { properties: Record<string, unknown>; category: string }>();
   const detailsFailures: string[] = [];
-
-  for (const category of categories) {
-    const found = await client.searchPlaces(
-      category,
-      run.resolvedPlaceId,
-      settings.discovery.maxResultsPerCategory,
-    );
-    for (const properties of found) {
-      const placeId =
-        typeof properties.place_id === "string" ? properties.place_id.trim() : "";
-      if (!placeId || places.has(placeId)) continue;
-      places.set(placeId, { properties, category });
-    }
-  }
-
   const candidates: DiscoveryCandidate[] = [];
   let detailsFetched = 0;
-  for (const { properties, category } of interleaveByCategory(places.values(), categories)) {
-    if (options.maxPlaceDetails !== undefined && detailsFetched >= options.maxPlaceDetails) {
-      break;
-    }
-    const placeId = String(properties.place_id);
-    let details: Record<string, unknown> | null = null;
-    try {
-      details = await client.placeDetails(placeId);
-      detailsFetched += 1;
-    } catch (error) {
-      if (error instanceof CreditBudgetError) throw error;
-      if (error instanceof GeoapifyError && error.status === 404) {
-        detailsFailures.push(`${placeId}: not found`);
-      } else {
-        detailsFailures.push(`${placeId}: ${error instanceof Error ? error.message : String(error)}`);
+
+  try {
+    for (const category of categories) {
+      const found = await client.searchPlaces(
+        category,
+        run.resolvedPlaceId,
+        settings.discovery.maxResultsPerCategory,
+      );
+      await flushCredits();
+      for (const properties of found) {
+        const placeId =
+          typeof properties.place_id === "string" ? properties.place_id.trim() : "";
+        if (!placeId || places.has(placeId)) continue;
+        places.set(placeId, { properties, category });
       }
     }
-    candidates.push(candidateFromProperties(properties, details, category));
+
+    for (const { properties, category } of interleaveByCategory(places.values(), categories)) {
+      if (options.maxPlaceDetails !== undefined && detailsFetched >= options.maxPlaceDetails) {
+        break;
+      }
+      const placeId = String(properties.place_id);
+      let details: Record<string, unknown> | null = null;
+      try {
+        details = await client.placeDetails(placeId);
+        detailsFetched += 1;
+      } catch (error) {
+        if (error instanceof CreditBudgetError) throw error;
+        if (error instanceof GeoapifyError && error.status === 404) {
+          detailsFailures.push(`${placeId}: not found`);
+        } else {
+          detailsFailures.push(`${placeId}: ${error instanceof Error ? error.message : String(error)}`);
+        }
+      } finally {
+        await flushCredits();
+      }
+      candidates.push(candidateFromProperties(properties, details, category));
+    }
+  } finally {
+    await flushCredits();
   }
 
   const deduped = dedupeCandidates(candidates);

@@ -49,6 +49,13 @@ export const RunSchema = z.object({
   scoringConfigVersion: z.number().int().positive(),
   status: RunStatusSchema,
   counts: RunCountsSchema,
+  queuedAt: IsoDateSchema.nullable().default(null),
+  nextAttemptAt: IsoDateSchema.nullable().default(null),
+  queueRequiredCredits: z.number().int().min(0).nullable().default(null),
+  queueAttempts: z.number().int().min(0).default(0),
+  queueLastError: z.string().nullable().default(null),
+  pausedUntil: IsoDateSchema.nullable().default(null),
+  pauseReason: z.string().nullable().default(null),
   createdAt: IsoDateSchema,
   updatedAt: IsoDateSchema,
 });

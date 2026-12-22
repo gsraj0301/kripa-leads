@@ -1,10 +1,12 @@
 # Kripa Leads — System Architecture
 
+> Last updated: 2026-12-22
+
 ## Overview
 
 Kripa Leads is a lead generation platform for Kripa Associates (CA firm in India). It searches Geoapify for businesses matching target segments (MSME, Manufacturers & Traders), enriches them via website scraping + LLM extraction, scores them against segment-specific rubrics, and exports qualified leads to Excel for sales follow-up.
 
-Deployed on Cloudflare Workers (Free tier for demo, Paid for production) with D1 database, Workers Workflows for long-running tasks, and Cloudflare Access for auth.
+Deployed on Cloudflare Workers (Paid plan for production with Demo and Full run modes) with a D1 database, Workers Workflows for long-running tasks, a Cron Trigger for queued runs, and Cloudflare Access for auth.
 
 ---
 
@@ -15,23 +17,23 @@ Deployed on Cloudflare Workers (Free tier for demo, Paid for production) with D1
 │                         USER INTERACTION (Web UI)                           │
 │  1. Select area → Geocode → pick place → choose segment(s) → set mode      │
 │  2. Review run config (estimate credits, tokens, time)                     │
-│  3. Start run (demo ≤45 external subrequests, Full = all enabled cats)     │
+│  3. Reserve daily credits or queue; Demo ≤45 / Full ≤9,500 subrequests      │
 └─────────────────────────────────────────────────────────────────────────────┘
                                     │
                                     ▼
 ┌─────────────────────────────────────────────────────────────────────────────┐
 │                         RUN CREATION (apps/api/routes/runs.ts)              │
 │  - Validate segments, compute estimate (Geoapify credits + tokens)         │
-│  - Resolve boundary: client polygon → bbox → Boundaries API (part-of)      │
-│  - Store run.plan with estimate, categories, boundary, planningCredits     │
-│  - Event: run_planned (boundary, geocodeCredits, boundaryCredits)          │
+│  - Atomic daily credit reservation; block shortfall or queue for next UTC  │
+│  - Defer boundary lookup when queued so credits are charged at execution   │
+│  - Store run.plan + mode snapshot; events: run_planned / run_queued        │
 └─────────────────────────────────────────────────────────────────────────────┘
                                     │
                                     ▼
 ┌─────────────────────────────────────────────────────────────────────────────┐
 │                    WORKFLOW: LeadRunWorkflow (apps/workflows/src/index.ts)  │
 │  Runs as Durable Object (LEAD_RUN_WORKFLOW), step.do for each phase        │
-│  Budget: demo ≤45 external subrequests, Full = paid plan (10k default)     │
+│  Budget: Demo ≤45, Full ≤9,500 default external subrequests per instance   │
 └─────────────────────────────────────────────────────────────────────────────┘
           │                    │                       │
           ▼                    ▼                       ▼
@@ -60,13 +62,15 @@ Deployed on Cloudflare Workers (Free tier for demo, Paid for production) with D1
 | `POST /api/runs` | Create run plan | `requireActor` |
 | `GET /api/runs` | List runs | `requireActor` |
 | `GET /api/runs/:id` | Get run details | `requireActor` |
-| `POST /api/runs/:id/start` | Start planned run via Workflow (`run_started`) | `requireActor` |
+| `POST /api/runs/:id/start` | Start planned/queued run via Workflow (`run_started`) | `requireActor` |
+| `POST /api/runs/:id/cancel` | Cancel a queued or planned run | `requireActor` |
 | `GET /api/runs/:id/prospects` | Paginated prospects with filters | `requireActor` |
 | `PATCH /api/runs/:id/prospects/:id` | Edit contact info | `requireActor` |
 | `POST /api/runs/:id/prospects/:id/:action` | Approve/reject/reset (reject writes suppress list) | `requireActor` |
 | `GET /api/runs/:id/events` | Run event history | `requireActor` |
 | `POST /api/runs/:id/export` | Record export + deliveries, mark run exported | `requireActor` + `requireAdmin` + `exports.enabled` |
 | `GET /api/me` | Current actor, role, and Access logout URL | `requireActor` |
+| `GET /api/usage` | Live UTC-day Geoapify credit ledger, holds, and queue state | `requireActor` |
 | `GET /api/segments` | Enabled segments | `requireActor` |
 | `GET /api/settings` | Get settings | `requireActor` |
 | `PUT /api/settings` | Update settings (admin) | `requireActor` + `requireAdmin` |
@@ -86,48 +90,51 @@ Deployed on Cloudflare Workers (Free tier for demo, Paid for production) with D1
 | `enrichment/*` | Page fetch, text extraction, code facts (GSTIN, CIN), LLM extraction |
 | `extraction/quotes.ts` | `isValidQuote`, `quoteAppearsInText` quality gates |
 | `extraction/process.ts` | `extractProspect` → tags + counts, per-tag quote verification, failure diagnostics |
-| `settings.ts` | Zod schemas for all settings (segments, rubrics, discovery, enrichment, extraction, scoring, exports, narrative, demo) |
+| `settings.ts` | Zod schemas for all settings (segments, rubrics, discovery, enrichment, extraction, scoring, exports, narrative, demo, full) |
+| `budget.ts` | UTC reset helpers, mode selection, budget verdicts, usage schemas |
 | `segment.ts` | Segment schema (tags, categories, rubric weights, tagStrength, pageRestrictedTags, soloPolicy) |
 | `run.ts` | `Run`, `RunCounts`, `RunSchema` |
 | `prospect.ts` | `Prospect`, `Tag` schemas |
-| `errors.ts` | `GeoapifyError`, `CreditBudgetError`, `DemoBudgetExceeded`, `GroqQuotaError`, `HttpError` |
+| `errors.ts` | `GeoapifyError`, `CreditBudgetError`, `SubrequestBudgetExceeded`, `GroqQuotaError`, `HttpError`, `sanitizeErrorMessage`, `createBudgetedFetch` |
 
 ### 3. Database (`packages/db/`)
 
 **Tables:**
 - `settings` (id=1, config_json, config_version, approved, provisional, provisional_reason)
-- `runs` (id, area_text, resolved_place_id, resolved_label, segment_ids, include_previously_delivered, mode, plan_json, segments_snapshot_json, scoring_snapshot_json, scoring_config_version, status, counts_json, created_at, updated_at)
+- `runs` (id, area_text, resolved_place_id, resolved_label, segment_ids, include_previously_delivered, mode, plan_json, segments_snapshot_json, scoring_snapshot_json, scoring_config_version, status, counts_json, queue metadata, pause metadata, created_at, updated_at)
+- `daily_budget_ledger` (UTC date, spent credits, backfill/version metadata)
+- `run_budget_holds` (run_id, reserved credits, state, timestamps)
 - `prospects` (id, run_id, segment_id, company_key, name, website, phone, email, address, city, state, postcode, latitude, longitude, fit_score, fit_band, contactability_score, contactability_band, tags_json, facts_json, score_explain_json, needs_manual_contact_research, provenance_json, enrichment_json, status, created_at, updated_at)
 - `deliveries` (company_key, name, domain, first_run_id, first_delivered_at, last_delivered_at, export_count)
 - `events` (id, run_id, prospect_id, event_type, payload_json, actor_email, created_at)
 - `exports` (id, run_id, row_count, filename, filters_json, actor_email, created_at)
 - `do_not_contact` (company_key, reason, requested_at, requested_by, expires_at)
 
-**Queries (`packages/db/src/queries/`):** CRUD + `summarizeEnrichment`, `summarizeScoring`, `summarizeGroqUsage`, `getCreditsUsedOnDate`, `getDeliveredCompanyKeys`, `getSuppressedKeys`, `getNextProspectForExtraction`, `markProspectNotScored`, `updateProspectScore`, `insertEvent`, `listProspectsForReview`, `listProspectsByRun`, `updateRunCounts`, `updateRunStatus`.
+**Queries (`packages/db/src/queries/`):** CRUD + `summarizeEnrichment`, `summarizeScoring`, `summarizeGroqUsage`, ledger seeding, reservation/release/spend, queue FIFO helpers, `getDeliveredCompanyKeys`, `getSuppressedKeys`, `getNextProspectForExtraction`, `markProspectNotScored`, `updateProspectScore`, `insertEvent`, `listProspectsForReview`, `listProspectsByRun`, `updateRunCounts`, `updateRunStatus`.
 
 ### 4. Workflows (`apps/workflows/src/`)
 
 `LeadRunWorkflow` extends `WorkflowEntrypoint`. Runs as `LeadRunWorkflow` binding.
 
 **Steps:**
-1. `load-run-config` → settings, demo config, enrichment config
-2. `discover` → `discoverRun` (Geoapify search + place details, dedupe, outside-boundary filter, enterprise filter) → `run_discovered` event
+1. `load-run-config` → settings, mode/enrichment config, run snapshot
+2. `discover` → deferred boundary lookup if needed, `discoverRun` (Geoapify search + place details, dedupe, outside-boundary filter, enterprise filter) → `run_discovered` event
 3. `enrich` (batched) → `enrichBatch` (fetch pages, extract text, extract code facts, LLM extract tags/counts) → `enrichment_completed` events
 4. `score` (loop) → `scoreNextProspect` (LLM extraction → merge code tags → score) → `prospect_scored` events
 5. `finalize` → `finalizeScoringCounts`, `emitQuoteWarningIfNeeded` → `run_completed` / `run_failed`
 
-**Budget:** Demo ≤45 external subrequests per Workflow instance (Cloudflare Free limit). Full tier uses `externalSubrequestBudget` from settings (default 10,000). `budgetedFetch` wraps `fetch` to enforce per-instance cap.
+**Budget:** Mode-specific cap wraps the workflow instance fetch (`Demo` 45, `Full` `externalSubrequestBudget` default 9,500). Paid steps use no automatic retries. A hold reserves UTC-day Geoapify credits; actual spend is flushed progressively. Budget errors release the hold and fail the run with an actionable reason. Groq quota pauses use `step.sleep` until the next UTC reset. The API's per-minute Cron scheduler reserves and starts queued runs FIFO, at most one per tick.
 
 ### 5. Web UI (`apps/web/`)
 
 React 18 + React Router 6 + Vite 5 + Tailwind SPA; static assets served by the Worker. Pages live in `apps/web/src/pages/`, shared chrome in `apps/web/src/components/` (`Layout`, `Modal`, `ExplainPanel`), auth/content context in `context.tsx`.
 
 **Routed pages:**
-- **Dashboard** `/` — fleet status, signed-in role, provisional-config notice, recent runs, and scoring explanation entry point.
-- **New run** `/runs/new` — three-step wizard: area geocode → business type/segments → run mode (`demo`/`full`) and credit/token/time estimate review.
-- **Runs** `/runs` — all runs with status and counts; start/view/export actions.
-- **Run detail** `/runs/:id` — start confirmation, staged progress (discover → enrich → score → complete), run summary, not-assessed reasons, technical details, prospect review cards with status/manual-research filters, inline contact editor, approve/reject/reset controls, "Why this score" explain panel, per-prospect event history, export preview, and admin-only Excel download.
-- **Settings** `/settings` — admin only; hidden from reviewer navigation. Segment enablement, demo mode, Excel exports, budgets, approval status, and audit notes. Protected server-side by `requireAdmin`.
+- **Dashboard** `/` — fleet status, signed-in role, live day budget/credits/queue, provisional-config notice, recent runs, and scoring explanation entry point.
+- **New run** `/runs/new` — three-step wizard: area geocode → business type/segments → run mode (`demo`/`full`) or Full default with today's budget check, shortfall details, AI pause notice, and explicit queue-for-next-reset option.
+- **Runs** `/runs` — all runs with status, queue/pause metadata, and counts; start/view/export actions.
+- **Run detail** `/runs/:id` — start confirmation, staged progress (discover → enrich → score → complete), queued/paused/cancelled/failed states, live usage, run warnings, queue/resume timing, cancel action, run summary, not-assessed reasons, technical details, prospect review cards, inline contact editor, approve/reject/reset controls, "Why this score" explain panel, per-prospect event history, export preview, and admin-only Excel download.
+- **Settings** `/settings` — admin only; hidden from reviewer navigation. Segment enablement, Demo config, Full enablement and external-subrequest budget, Excel exports, daily credit budget, approval status, and audit notes. Protected server-side by `requireAdmin`.
 - **Not found** — fallback route.
 
 **Key components:** `ExplainPanel` — per-component breakdown (serviceFit, size, tenure, geography, contactability sub-components), verified tags with quotes, watch-outs, not-verified items. `export.ts` builds the client XLSX workbook with attribution, provenance, raw quotes, and summary sheet.
@@ -229,7 +236,7 @@ label = score >= high ? "High" : score >= medium ? "Medium" : "Low"
 
 | Environment | Wrangler | Domain | D1 | Workers Paid |
 |-------------|----------|--------|-----|--------------|
-| Production  | Worker `leads-kripa` (version `3c62e9d1-c89c-405c-836e-e6992c438c1b`) | `leads.kripa.tech` | `leads-kripa` (D1, ID `2ffe66f7-048a-488a-8e4d-abd45fb45097`) | Required for Full tier |
+| Production  | Worker `leads-kripa` (version `ac83818f-eff4-412c-a024-66246a4f79cf`) | `leads.kripa.tech` | `leads-kripa` (D1, ID `2ffe66f7-048a-488a-8e4d-abd45fb45097`) | Enabled for Full and Demo |
 | Staging/Local | `wrangler dev` | `localhost:8787` | Local D1 (`.wrangler/state`) | Free (demo ≤45 subreq) |
 
 Runtime: Node 24.13.1 (`.nvmrc`), Wrangler 4.176.0, TypeScript ESM workspaces.
@@ -238,7 +245,7 @@ Runtime: Node 24.13.1 (`.nvmrc`), Wrangler 4.176.0, TypeScript ESM workspaces.
 
 **Vars (`wrangler.jsonc`):** `ENVIRONMENT=production`, `AUTH_DEV_BYPASS=false`, `ADMIN_EMAILS=rgoutham@kripa.tech,surya@kripa.tech,gsurya@swasthicomputers.com` (compared lowercase).
 
-**Settings** stored in D1 `settings` table (config_json + config_version). `ensureSettings` parses with Zod defaults. `config_version` incremented on each PUT. Remote demo config is at **v6** with `exports.enabled=true`, `approved=0`, `provisional=1` (exports enabled for the demo; Kripa sign-off still pending).
+**Settings** stored in D1 `settings` table (config_json + config_version). `ensureSettings` parses with Zod defaults. `config_version` incremented on each PUT. Remote config is at **v8** with `demo.enabled=true`, `full={enabled:true, externalSubrequestBudget:9500}`, `exports.enabled=true`, `approved=0`, `provisional=1` (Full default and exports enabled; Kripa sign-off still pending).
 
 **Migrations** (`packages/db/migrations/`):
 - 0001 init schema
@@ -249,16 +256,17 @@ Runtime: Node 24.13.1 (`.nvmrc`), Wrangler 4.176.0, TypeScript ESM workspaces.
 - 0006 demo preset
 - 0007 manufacturers_traders
 - 0008 public_sector_large_group
+- 0009 budget ledger and run queue
 
 ---
 
 ## Testing
 
 - `npm run typecheck` → `tsc --noEmit` across all workspaces
-- `npm test` → `vitest run` in `@kripa/api` (**138 tests across 9 files**)
+- `npm test` → `vitest run` in `@kripa/api` (**148 tests across 10 files**)
 - `npm run build:web` → Vite production bundle
-- `npm run smoke` → `scripts/smoke-local.sh` against real local D1 + Worker over HTTP (health, dev admin role, settings/approval, geocode/run validation, workflow pipeline, review, events, export)
-- Test coverage: scoring, discovery, enrichment, extraction/review, export, settings-config, auth/roles, API boundary
+- `npm run smoke` → `scripts/smoke-local.sh` against real local D1 + Worker over HTTP (health, usage ledger, dev admin role, settings/approval, geocode/run validation, workflow pipeline, review, events, export)
+- Test coverage: budget modes/ledger/queue helpers, scoring, discovery, enrichment, extraction/review, export, settings-config, auth/roles, API boundary
 
 ---
 
@@ -267,8 +275,10 @@ Runtime: Node 24.13.1 (`.nvmrc`), Wrangler 4.176.0, TypeScript ESM workspaces.
 | Event | Payload Highlights |
 |-------|-------------------|
 | `geocode_search` | area, countryCode, candidates, creditsUsed |
+| `run_queued` | requiredCredits, availableCredits, resetAt |
 | `run_planned` | area, segmentIds, estimate, boundary{boundarySource,boundaryCredits,geocodeCredits,planningCredits} |
-| `run_started` | area (operator confirms and workflow starts) |
+| `run_started` | area, actor, queued/manual start metadata |
+| `run_cancelled` | previous status, actor |
 | `settings_updated` / `settings_approved` | configVersion, actor, approval/provisional flags |
 | `exports_toggled` | enabled, previousEnabled, actor |
 | `run_exported` | rowCount, filename, includePreviouslyDelivered |
@@ -279,7 +289,7 @@ Runtime: Node 24.13.1 (`.nvmrc`), Wrangler 4.176.0, TypeScript ESM workspaces.
 | `prospect_edited` | before/after contact fields, note |
 | `prospect_qualified` / `prospect_rejected` / `prospect_review_reset` | from, to, note |
 | `run_warning` | code: `quote_failure_rate`, quoteFailures, quoteChecks, rate |
-| `run_completed` / `run_failed` | final counts |
+| `run_completed` / `run_failed` / `run_warning` | final counts; budget/quota warning details |
 
 ---
 
@@ -291,7 +301,7 @@ Runtime: Node 24.13.1 (`.nvmrc`), Wrangler 4.176.0, TypeScript ESM workspaces.
 │   ├── api/                    # Hono API + routes
 │   │   ├── src/routes/         # routes/runs.ts, routes/review.ts, routes/settings.ts, routes/meta.ts
 │   │   ├── src/auth.ts         # requireActor, requireAdmin, role helpers, Access JWT + logout URL
-│   │   └── test/               # roles.test.ts and unit suites (138 tests / 9 files)
+│   │   └── test/               # roles.test.ts, budget.test.ts and unit suites (148 tests / 10 files)
 │   ├── web/                    # React Router SPA (Vite + Tailwind)
 │   │   ├── src/pages/          # Dashboard, NewRun, Runs, RunDetail, Settings, NotFound
 │   │   ├── src/components/     # Layout, Modal, ExplainPanel
@@ -300,7 +310,8 @@ Runtime: Node 24.13.1 (`.nvmrc`), Wrangler 4.176.0, TypeScript ESM workspaces.
 │   │   └── src/export.ts       # client Excel export
 │   └── workflows/              # LeadRunWorkflow
 │       └── src/
-│           ├── index.ts        # Workflow orchestration
+│           ├── index.ts        # Mode-aware workflow orchestration
+│           ├── boundary.ts     # Deferred queued boundary lookup
 │           ├── discovery.ts    # Geoapify search + boundary filter
 │           ├── enrichment.ts   # Page fetch + LLM extraction
 │           ├── scoring.ts      # scoreNextProspect, mergeCodeTags
@@ -314,13 +325,14 @@ Runtime: Node 24.13.1 (`.nvmrc`), Wrangler 4.176.0, TypeScript ESM workspaces.
 │   │   │   ├── extraction/     # quotes.ts, process.ts, types.ts
 │   │   │   ├── enrichment/     # enrich-prospect, html, code-facts
 │   │   │   ├── settings.ts     # All settings schemas + defaults
+│   │   │   ├── budget.ts       # Budget modes, verdicts, UTC reset helpers
 │   │   │   ├── segment.ts      # Segment schema
 │   │   │   ├── run.ts          # Run, RunCounts, RunSchema
 │   │   │   ├── prospect.ts     # Prospect, Tag
 │   │   │   └── errors.ts       # Custom errors
 │   └── db/                     # D1 queries + migrations
 │       ├── src/queries/        # runs.ts, prospects.ts, settings.ts, etc.
-│       └── migrations/         # 0001..0008
+│       └── migrations/         # 0001..0009
 ├── docs/                       # PLAN.md, ARCHITECTURE.md mirror
 ├── spikes/                     # M0 diagnostics (not production)
 └── scripts/
@@ -331,12 +343,14 @@ Runtime: Node 24.13.1 (`.nvmrc`), Wrangler 4.176.0, TypeScript ESM workspaces.
 
 ## Operational Notes
 
-- **Daily credit budget:** 3,000 Geoapify credits (settings.discovery.dailyCreditBudget). Enforced at run creation + discovery step.
-- **Demo tier cap:** ≤45 external subrequests per Workflow instance (Cloudflare Free limit). Hardcoded `externalSubrequestBudget` in `DemoConfig`. New runs default to `demo`.
-- **Full tier:** Requires Workers Paid plan; preserved as code and shown disabled in the UI on Free.
-- **Export:** Excel workbook with provenance per field, `Sources` attribution sheet, and attribution note in row 1; server selects `scored` + `qualified` prospects only (rejected/below_floor/not_scored excluded), applies delivered/suppression filters, and caps at 5,000 rows. Admin-only and gated by `settings.exports.enabled` (enabled for the demo at config v6; Kripa sign-off pending).
+- **Daily credit budget:** 3,000 Geoapify credits (`settings.discovery.dailyCreditBudget`) accounted per UTC day in `daily_budget_ledger`, with reserved credits in per-run holds. Area geocode/spend, planning, and execution reserve atomically; shortfall blocks creation unless the operator explicitly chooses queue-for-next-reset. `/api/usage` exposes the live ledger.
+- **Queued runs:** A `* * * * *` Cron Trigger starts at most one queued run per tick FIFO after the UTC reset, reserves its credits, and handles deferred boundary lookup. There are no sleeping queue workflows.
+- **Demo mode:** ≤45 external subrequests per Workflow instance. Enabled and selectable.
+- **Full mode:** ≤9,500 external subrequests per instance by default; Full is the default mode when enabled. Deployed on Workers Paid with both Full and Demo enabled at config v8.
+- **Failure handling:** Provider error details are sanitized. Budget failures release holds. Groq quota pauses use `step.sleep` until next UTC reset. Paid workflow steps use no automatic retries.
+- **Export:** Excel workbook with provenance per field, `Sources` attribution sheet, and attribution note in row 1; server selects `scored` + `qualified` prospects only (rejected/below_floor/not_scored excluded), applies delivered/suppression filters, and caps at 5,000 rows. Admin-only and gated by `settings.exports.enabled` (enabled at config v8; Kripa sign-off pending).
 - **Audit:** `exports` table logs every export (actor, filters, row count). `deliveries` table tracks delivered company_keys for `includePreviouslyDelivered` toggle. Settings changes emit `settings_updated` / `exports_toggled` / `settings_approved` events.
-- **Config approval:** remote demo settings config v6 has `approved=0`, `provisional=1`; rubric/retention sign-offs remain pending with Kripa.
+- **Config approval:** remote settings config v8 has Full and Demo enabled, exports enabled, `approved=0`, `provisional=1`; rubric/retention sign-offs remain pending with Kripa.
 
 ---
 
@@ -344,7 +358,7 @@ Runtime: Node 24.13.1 (`.nvmrc`), Wrangler 4.176.0, TypeScript ESM workspaces.
 
 | Stage | Prerequisite | Description |
 |-------|--------------|-------------|
-| Phase 6 (Full Run) | Workers Paid confirmed + Kripa full-tier sign-off (exports setting as agreed) | Full-tier Chennai run (all categories, maxResultsPerCategory 55→70) |
+| Phase 6 (Full Run) | Kripa full-tier sign-off (Workers Paid confirmed and Full mode active) | Full-tier Chennai run (all categories, maxResultsPerCategory 55→70) |
 | Phase 7 (Handover) | Demo complete | `docs/HANDOVER.md` with identifiers only (no secrets) |
 
 ---

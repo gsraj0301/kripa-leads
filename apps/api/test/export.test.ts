@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { buildExportWorkbook, exportFilename } from "../../web/src/export";
 import * as XLSX from "@e965/xlsx";
 import type { Prospect, Run, Settings } from "@kripa/shared";
-import { DEMO_DEFAULTS } from "@kripa/shared";
+import { DEMO_DEFAULTS, FULL_DEFAULTS } from "@kripa/shared";
 
 function makeRun(area = "Chennai"): Run {
   return {
@@ -51,9 +51,16 @@ function makeRun(area = "Chennai"): Run {
       duplicatePlaceIds: 0,
       duplicateCompanyKeys: 0,
     },
+    queuedAt: null,
+    nextAttemptAt: null,
+    queueRequiredCredits: null,
+    queueAttempts: 0,
+    queueLastError: null,
+    pausedUntil: null,
+    pauseReason: null,
     createdAt: "2026-11-21T10:00:00.000Z",
     updatedAt: "2026-11-21T10:00:00.000Z",
-  } as Run;
+  };
 }
 
 function makeSettings(): Settings {
@@ -136,6 +143,7 @@ function makeSettings(): Settings {
       contactabilityBandLabels: { none: "No usable contact", low: "Hard to reach", medium: "Reachable", high: "Easy to reach" },
     },
     demo: DEMO_DEFAULTS,
+    full: FULL_DEFAULTS,
     configVersion: 1,
     approved: false,
     provisional: true,

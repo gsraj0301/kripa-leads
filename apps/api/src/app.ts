@@ -110,7 +110,7 @@ export function createApp() {
 
     if (err instanceof HttpError) {
       return c.json(
-        { error: { code: err.code, message: err.message, requestId } },
+        { error: { code: err.code, message: err.message, requestId, ...(err.details === undefined ? {} : { details: err.details }) } },
         err.status as ContentfulStatusCode,
       );
     }

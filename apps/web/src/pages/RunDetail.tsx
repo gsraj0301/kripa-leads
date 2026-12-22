@@ -6,11 +6,13 @@ import {
   type ExportableStatus,
   type Prospect,
   type Run,
+  type UsageResponse,
 } from "@kripa/shared";
 import { useAppData } from "../context";
 import {
   REVIEWABLE_STATUS_VALUES,
   REVIEW_FILTERS,
+  ApiRequestError,
   apiJson,
   formatDate,
   hasReviewableProspects,
@@ -41,6 +43,53 @@ function bandLabel(
 ): string {
   if (!band) return "";
   return labels?.[band] ?? fallback;
+}
+
+function runWarningCopy(event: ReviewEvent): { title: string; detail: string } {
+  const payload = event.payload;
+  const code = typeof payload.code === "string" ? payload.code : "run_warning";
+  const message = typeof payload.message === "string" ? payload.message : null;
+  switch (code) {
+    case "subrequest_limit":
+      return {
+        title: "External request limit reached",
+        detail:
+          message ??
+          `The run stopped before exceeding its request budget${typeof payload.used === "number" ? ` (${payload.used} used)` : ""}.`,
+      };
+    case "groq_daily_quota":
+      return {
+        title: "Paused for the daily AI allowance",
+        detail:
+          message ??
+          `AI reading paused until the UTC reset${typeof payload.pausedUntil === "string" ? ` at ${formatDate(payload.pausedUntil)}` : ""}. The run resumes automatically.`,
+      };
+    case "run_token_budget":
+      return {
+        title: "Run AI token budget reached",
+        detail: "Remaining prospects could not be assessed and were left as not assessed.",
+      };
+    case "resource_limit":
+      return {
+        title: "AI service resource limit",
+        detail: message ?? "The AI service reached a resource limit. Try again later.",
+      };
+    case "extraction_disabled":
+      return {
+        title: "AI reading is turned off",
+        detail: "Prospects were left as not assessed because extraction is disabled in Settings.",
+      };
+    case "quote_failure_rate":
+      return {
+        title: "Some evidence quotes failed verification",
+        detail: `${String(payload.quoteFailures ?? 0)} of ${String(payload.quoteChecks ?? 0)} quotes could not be verified and were not used as evidence.`,
+      };
+    default:
+      return {
+        title: code.replace(/_/g, " "),
+        detail: message ?? "The run reported a notice.",
+      };
+  }
 }
 
 function ProgressStages({ status }: { status: string }) {
@@ -109,6 +158,10 @@ export function RunDetailPage() {
   const [reviewDialog, setReviewDialog] = useState<ReviewDialogState>(null);
   const [dialogNote, setDialogNote] = useState("");
   const [dialogError, setDialogError] = useState<string | null>(null);
+  const [usage, setUsage] = useState<UsageResponse["usage"] | null>(null);
+  const [startShortfall, setStartShortfall] = useState(false);
+  const [cancelOpen, setCancelOpen] = useState(false);
+  const [cancelNote, setCancelNote] = useState("");
 
   const fetchProspects = useCallback(async (currentRunId: string, status: string, manual: boolean) => {
     setProspectsLoading(true);
@@ -145,6 +198,15 @@ export function RunDetailPage() {
     }
   }, []);
 
+  const refreshUsage = useCallback(async () => {
+    try {
+      const body = await apiJson<UsageResponse>("/api/usage");
+      setUsage(body.usage);
+    } catch {
+      // The run itself still renders; the API enforces budget on actions.
+    }
+  }, []);
+
   const canReview = run ? hasReviewableProspects(run) : false;
   const showResultsSection =
     run !== undefined &&
@@ -159,8 +221,19 @@ export function RunDetailPage() {
     setHistoryProspectId(null);
     setEvents([]);
     setEditingId(null);
+    setStartShortfall(false);
     setFeedback((current) => current ?? null);
   }, [runId]);
+
+  useEffect(() => {
+    if (!runId) return;
+    void loadEvents(runId);
+  }, [runId, run?.updatedAt, loadEvents]);
+
+  useEffect(() => {
+    if (!runId) return;
+    void refreshUsage();
+  }, [runId, run?.updatedAt, refreshUsage]);
 
   if (!run) {
     return (
@@ -179,24 +252,81 @@ export function RunDetailPage() {
   const counts = run.counts;
   const active = ["discovering", "enriching", "scoring", "running"].includes(run.status);
   const isPlanned = run.status === "planned";
+  const isQueued = run.status === "queued";
+  const isPaused = run.status === "paused";
+  const isCancelled = run.status === "cancelled";
   const isFinished = ["completed", "exported"].includes(run.status);
+  const runEvents = events.filter((event) => event.prospectId === null);
+  const failedEvent = [...runEvents].reverse().find((event) => event.eventType === "run_failed");
+  const failureMessage =
+    typeof failedEvent?.payload.message === "string"
+      ? failedEvent.payload.message
+      : run.queueLastError;
+  const latestWarnings = Object.values(
+    Object.fromEntries(
+      runEvents
+        .filter((event) => event.eventType === "run_warning")
+        .map((event) => [String(event.payload.code ?? event.id), event]),
+    ),
+  );
+  const geoUsage = usage?.geoapify ?? null;
   const segmentLabels = run.segmentIds
     .map((segmentId) => settings.segments.find((segment) => segment.id === segmentId)?.label ?? segmentId)
     .join(", ");
   const notScoredItems = notScoredBreakdown(run);
   const hasExportable = counts.scored + counts.qualified > 0;
-  const startRun = async () => {
+  const startRun = async (queueIfInsufficient = false) => {
     setBusyAction("start");
     setStartOpen(false);
     setFeedback(null);
     try {
-      await apiJson(`/api/runs/${run.id}/start`, { method: "POST" });
+      const body = await apiJson<{ run: Run }>(`/api/runs/${run.id}/start`, {
+        method: "POST",
+        body: JSON.stringify({ queueIfInsufficient }),
+      });
       await refreshRuns();
-      setFeedback({ tone: "info", text: "Discovery started. This page updates as the run progresses." });
+      await refreshUsage();
+      setStartShortfall(false);
+      setFeedback({
+        tone: "info",
+        text:
+          body.run.status === "queued"
+            ? "Run queued. It will start automatically when budget is available after the next UTC reset."
+            : "Discovery started. This page updates as the run progresses.",
+      });
     } catch (error) {
+      if (error instanceof ApiRequestError && error.code === "credit_budget_shortfall") {
+        setStartShortfall(true);
+      }
       setFeedback({
         tone: "error",
         text: error instanceof Error ? error.message : "Could not start the run.",
+      });
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const cancelRun = async () => {
+    setBusyAction("cancel");
+    setFeedback(null);
+    try {
+      await apiJson(`/api/runs/${run.id}/cancel`, {
+        method: "POST",
+        body: JSON.stringify({ note: cancelNote.trim() || undefined }),
+      });
+      setCancelOpen(false);
+      setCancelNote("");
+      await refreshRuns();
+      await refreshUsage();
+      setFeedback({
+        tone: "ok",
+        text: isQueued ? "Queued run cancelled. It will not start automatically." : "Run cancelled.",
+      });
+    } catch (error) {
+      setFeedback({
+        tone: "error",
+        text: error instanceof Error ? error.message : "Could not cancel the run.",
       });
     } finally {
       setBusyAction(null);
@@ -434,19 +564,89 @@ export function RunDetailPage() {
             <div>
               <h2 className="text-lg font-semibold">Ready when you are</h2>
               <p className="mt-1 text-sm text-[color:var(--text-dim)]">
-                This plan is saved. Start discovery to find businesses and check their websites. Starting uses
-                today&apos;s data budget.
+                This plan is saved and has a hold for its estimated credits. Start discovery to find businesses
+                and check their websites. Starting uses today&apos;s data budget.
               </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {startShortfall && (
+                <button
+                  type="button"
+                  className="btn btn-brand"
+                  disabled={busyAction !== null}
+                  onClick={() => void startRun(true)}
+                >
+                  Queue for next reset
+                </button>
+              )}
+              <button
+                type="button"
+                className="btn btn-gold"
+                disabled={busyAction !== null}
+                onClick={() => setStartOpen(true)}
+              >
+                Start discovery
+              </button>
+              <button
+                type="button"
+                className="btn btn-ghost"
+                disabled={busyAction !== null}
+                onClick={() => setCancelOpen(true)}
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        </section>
+      )}
+
+      {isQueued && (
+        <section className="card p-5">
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div>
+              <h2 className="text-lg font-semibold">Queued for the next budget reset</h2>
+              <p className="mt-1 text-sm text-[color:var(--text-dim)]">
+                There was not enough Geoapify budget today. This run starts automatically after the UTC reset
+                {run.nextAttemptAt ? ` around ${formatDate(run.nextAttemptAt)}` : ""}.
+              </p>
+              <div className="mt-2 flex flex-wrap gap-2 text-xs text-[color:var(--text-dim)]">
+                {run.queueRequiredCredits !== null && (
+                  <span className="chip chip-neutral">Needs up to {run.queueRequiredCredits} credits</span>
+                )}
+                <span className="chip chip-neutral">Queue attempts: {run.queueAttempts}</span>
+                {run.queuedAt && <span className="chip chip-neutral">Queued {formatDate(run.queuedAt)}</span>}
+              </div>
+              {run.queueLastError && (
+                <p className="mt-2 rounded-s border border-[color:var(--rule)] bg-[var(--surface-2)] p-2 text-xs text-[color:var(--text-dim)]">
+                  Last queue check: {run.queueLastError}
+                </p>
+              )}
             </div>
             <button
               type="button"
-              className="btn btn-gold"
+              className="btn btn-ghost"
               disabled={busyAction !== null}
-              onClick={() => setStartOpen(true)}
+              onClick={() => setCancelOpen(true)}
             >
-              Start discovery
+              Cancel queued run
             </button>
           </div>
+        </section>
+      )}
+
+      {isPaused && (
+        <section className="card p-5">
+          <h2 className="text-lg font-semibold">Paused for the daily AI allowance</h2>
+          <p className="mt-1 text-sm text-[color:var(--text-dim)]">
+            {run.pauseReason ??
+              "The daily Groq token allowance is used up. This run resumes automatically after the UTC reset."}
+          </p>
+          {run.pausedUntil && (
+            <p className="mt-2 text-sm">
+              Expected to resume around <strong>{formatDate(run.pausedUntil)}</strong>. Progress is saved, and the
+              run will continue from the next prospect.
+            </p>
+          )}
         </section>
       )}
 
@@ -466,10 +666,39 @@ export function RunDetailPage() {
         <div className="msg msg-error">
           <div className="font-semibold">This run stopped with an error.</div>
           <p className="mt-1 text-sm">
-            You can create a new run or try again with a wider area. If the problem continues, check the
-            technical details below.
+            {failureMessage ??
+              "You can create a new run or try again with a wider area. If the problem continues, check the technical details below."}
+          </p>
+          <p className="mt-1 text-sm">
+            Any unused budget hold was released. Create a new run or try again with a wider area.
           </p>
         </div>
+      )}
+
+      {isCancelled && (
+        <div className="msg msg-info">
+          <div className="font-semibold">This run was cancelled.</div>
+          <p className="mt-1 text-sm">It will not start or spend any more credits.</p>
+        </div>
+      )}
+
+      {latestWarnings.length > 0 && (
+        <section className="card p-4" aria-label="Run notices">
+          <h2 className="text-base font-semibold">Run notices</h2>
+          <ul className="mt-2 space-y-2 text-sm">
+            {latestWarnings.map((event) => {
+              const copy = runWarningCopy(event);
+              return (
+                <li key={event.id} className="rounded-s border border-[color:var(--rule)] bg-[var(--surface-2)] p-3">
+                  <div className="font-medium">{copy.title}</div>
+                  <div className="mt-0.5 text-xs text-[color:var(--text-dim)]">
+                    {copy.detail} · {formatDate(event.createdAt)}
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        </section>
       )}
 
       <section aria-label="Run summary">
@@ -507,6 +736,16 @@ export function RunDetailPage() {
       <details className="card p-4">
         <summary className="cursor-pointer text-sm font-semibold">Technical details</summary>
         <div className="mt-3 grid gap-2 text-xs text-[color:var(--text-dim)] sm:grid-cols-2 lg:grid-cols-4">
+          {geoUsage && (
+            <>
+              <span>Today credits used: <strong className="text-[color:var(--text)]">{geoUsage.used}/{geoUsage.dailyBudget}</strong></span>
+              <span>Today credits held: <strong className="text-[color:var(--text)]">{geoUsage.held}</strong></span>
+              <span>Credits available today: <strong className="text-[color:var(--text)]">{geoUsage.available}</strong></span>
+            </>
+          )}
+          {usage && (
+            <span>AI tokens used today: <strong className="text-[color:var(--text)]">{usage.groq.used.toLocaleString()}/{usage.groq.dailyTokenBudget.toLocaleString()}</strong></span>
+          )}
           <span>Raw results: <strong className="text-[color:var(--text)]">{counts.raw}</strong></span>
           <span>Valid contacts: <strong className="text-[color:var(--text)]">{counts.valid}</strong></span>
           <span>Enriched: <strong className="text-[color:var(--text)]">{counts.enriched}</strong></span>
@@ -842,6 +1081,46 @@ export function RunDetailPage() {
           )}
         </section>
       )}
+
+      <Modal
+        open={cancelOpen}
+        title={isQueued ? "Cancel this queued run?" : "Cancel this run?"}
+        subtitle={run.areaText}
+        onClose={() => setCancelOpen(false)}
+        footer={
+          <div className="flex justify-end gap-2">
+            <button type="button" className="btn btn-ghost btn-sm" onClick={() => setCancelOpen(false)}>
+              Keep run
+            </button>
+            <button
+              type="button"
+              className="btn btn-danger btn-sm"
+              disabled={busyAction !== null}
+              onClick={() => void cancelRun()}
+            >
+              {busyAction === "cancel" ? "Cancelling…" : "Cancel run"}
+            </button>
+          </div>
+        }
+      >
+        <div className="space-y-3 text-sm text-[color:var(--text-dim)]">
+          <p>
+            {isQueued
+              ? "This removes the run from the automatic queue. It will not start at the next reset."
+              : "This cancels the planned run. Credits already spent on planning stay counted, and any held credits are released."}
+          </p>
+          <label className="block">
+            <span className="mb-1 block text-xs font-medium text-[color:var(--text)]">Note (optional)</span>
+            <textarea
+              className="input min-h-[4rem]"
+              value={cancelNote}
+              onChange={(event) => setCancelNote(event.target.value)}
+              maxLength={500}
+              placeholder="For example: reducing scope for today's budget"
+            />
+          </label>
+        </div>
+      </Modal>
 
       <Modal
         open={startOpen}

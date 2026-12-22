@@ -8,6 +8,11 @@ import type { RunRow } from "../types";
 import { jsonText, newId, nowIso, parseJson } from "../util";
 
 export interface CreateRunInput {
+  id?: string;
+  status?: "planned" | "queued";
+  queuedAt?: string | null;
+  nextAttemptAt?: string | null;
+  queueRequiredCredits?: number | null;
   areaText: string;
   resolvedPlaceId: string | null;
   resolvedLabel: string | null;
@@ -35,13 +40,21 @@ function toRun(row: RunRow): Run {
     scoringConfigVersion: row.scoring_config_version,
     status: row.status,
     counts: parseJson<RunCounts>(row.counts_json, {} as RunCounts),
+    queuedAt: row.queued_at ?? null,
+    nextAttemptAt: row.queue_next_attempt_at ?? null,
+    queueRequiredCredits: row.queue_required_credits ?? null,
+    queueAttempts: Number(row.queue_attempts ?? 0),
+    queueLastError: row.queue_last_error ?? null,
+    pausedUntil: row.paused_until ?? null,
+    pauseReason: row.pause_reason ?? null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   });
 }
 
 export async function createRun(db: D1Database, input: CreateRunInput): Promise<Run> {
-  const id = newId();
+  const id = input.id ?? newId();
+  const status = input.status ?? "planned";
   const now = nowIso();
   await db
     .prepare(
@@ -49,8 +62,9 @@ export async function createRun(db: D1Database, input: CreateRunInput): Promise<
         (id, area_text, resolved_place_id, resolved_label, segment_ids_json,
          include_previously_delivered, mode, plan_json, segments_snapshot_json,
          scoring_snapshot_json, scoring_config_version, status, counts_json,
-         created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'planned', '{}', ?, ?)`,
+         queued_at, queue_next_attempt_at, queue_required_credits, queue_attempts,
+         queue_last_error, paused_until, pause_reason, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', ?, ?, ?, 0, NULL, NULL, NULL, ?, ?)`,
     )
     .bind(
       id,
@@ -64,6 +78,10 @@ export async function createRun(db: D1Database, input: CreateRunInput): Promise<
       jsonText(input.segmentsSnapshot),
       jsonText(input.scoringSnapshot),
       input.scoringConfigVersion,
+      status,
+      input.queuedAt ?? null,
+      input.nextAttemptAt ?? null,
+      input.queueRequiredCredits ?? null,
       now,
       now,
     )
@@ -350,4 +368,154 @@ export async function getCreditsUsedOnDate(
     total += typeof counts.creditsUsed === "number" ? counts.creditsUsed : 0;
   }
   return total;
+}
+
+export async function updateRunStatusIf(
+  db: D1Database,
+  id: string,
+  fromStatus: string,
+  toStatus: string,
+  counts?: RunCounts,
+): Promise<Run | null> {
+  const from = RunStatusSchema.parse(fromStatus);
+  const to = RunStatusSchema.parse(toStatus);
+  const now = nowIso();
+  const result = await db
+    .prepare(
+      `UPDATE runs
+          SET status = ?, counts_json = COALESCE(?, counts_json), updated_at = ?
+        WHERE id = ? AND status = ?`,
+    )
+    .bind(to, counts ? jsonText(counts) : null, now, id, from)
+    .run();
+  if ((result.meta.changes ?? 0) === 0) return null;
+  return getRun(db, id);
+}
+
+export async function updateRunPlanAndBoundary(
+  db: D1Database,
+  id: string,
+  input: {
+    boundary: unknown;
+    plan: Record<string, unknown>;
+    scoringSnapshot: Record<string, unknown>;
+  },
+): Promise<Run | null> {
+  await db
+    .prepare(
+      `UPDATE runs
+          SET plan_json = ?, scoring_snapshot_json = ?, updated_at = ?
+        WHERE id = ?`,
+    )
+    .bind(jsonText(input.plan), jsonText(input.scoringSnapshot), nowIso(), id)
+    .run();
+  return getRun(db, id);
+}
+
+export async function updateQueuedRun(
+  db: D1Database,
+  id: string,
+  input: {
+    nextAttemptAt?: string | null;
+    lastError?: string | null;
+    incrementAttempts?: boolean;
+    requiredCredits?: number | null;
+    queuedAt?: string | null;
+  },
+): Promise<Run | null> {
+  const sets: string[] = ["updated_at = ?"];
+  const values: unknown[] = [nowIso()];
+  if (input.queuedAt !== undefined) {
+    sets.push("queued_at = COALESCE(queued_at, ?)");
+    values.push(input.queuedAt);
+  }
+  if (input.nextAttemptAt !== undefined) {
+    sets.push("queue_next_attempt_at = ?");
+    values.push(input.nextAttemptAt);
+  }
+  if (input.lastError !== undefined) {
+    sets.push("queue_last_error = ?");
+    values.push(input.lastError);
+  }
+  if (input.requiredCredits !== undefined) {
+    sets.push("queue_required_credits = ?");
+    values.push(input.requiredCredits);
+  }
+  if (input.incrementAttempts) sets.push("queue_attempts = queue_attempts + 1");
+  values.push(id);
+  await db.prepare(`UPDATE runs SET ${sets.join(", ")} WHERE id = ?`).bind(...values).run();
+  return getRun(db, id);
+}
+
+export async function listDueQueuedRuns(
+  db: D1Database,
+  now: string,
+  limit = 1,
+): Promise<Run[]> {
+  const rows = await db
+    .prepare(
+      `SELECT * FROM runs
+        WHERE status = 'queued'
+          AND (queue_next_attempt_at IS NULL OR queue_next_attempt_at <= ?)
+        ORDER BY queued_at ASC, created_at ASC
+        LIMIT ?`,
+    )
+    .bind(now, limit)
+    .all<RunRow>();
+  return rows.results.map(toRun);
+}
+
+export async function claimQueuedRun(
+  db: D1Database,
+  id: string,
+  now: string,
+): Promise<Run | null> {
+  const result = await db
+    .prepare(
+      `UPDATE runs
+          SET status = 'discovering', queue_next_attempt_at = NULL,
+              queue_last_error = NULL, updated_at = ?
+        WHERE id = ? AND status = 'queued'
+          AND (queue_next_attempt_at IS NULL OR queue_next_attempt_at <= ?)`,
+    )
+    .bind(now, id, now)
+    .run();
+  if ((result.meta.changes ?? 0) === 0) return null;
+  return getRun(db, id);
+}
+
+export async function requeueRun(
+  db: D1Database,
+  id: string,
+  input: { nextAttemptAt: string; lastError: string; incrementAttempts?: boolean },
+): Promise<Run | null> {
+  const now = nowIso();
+  const bump = input.incrementAttempts ? ", queue_attempts = queue_attempts + 1" : "";
+  const result = await db
+    .prepare(
+      `UPDATE runs
+          SET status = 'queued', queue_next_attempt_at = ?, queue_last_error = ?,
+              updated_at = ?${bump}
+        WHERE id = ? AND status IN ('queued', 'discovering')`,
+    )
+    .bind(input.nextAttemptAt, input.lastError, now, id)
+    .run();
+  if ((result.meta.changes ?? 0) === 0) return null;
+  return getRun(db, id);
+}
+
+export async function updateRunPause(
+  db: D1Database,
+  id: string,
+  input: { pausedUntil: string | null; reason: string | null },
+): Promise<Run | null> {
+  await db
+    .prepare(
+      `UPDATE runs
+          SET paused_until = ?, pause_reason = ?, updated_at = ?
+        WHERE id = ?`,
+    )
+    .bind(input.pausedUntil, input.reason, nowIso(), id)
+    .run();
+  return getRun(db, id);
 }

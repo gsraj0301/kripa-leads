@@ -112,6 +112,22 @@ let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{
   console.log("settings approval ok");
 });'
 
+echo "==> checking usage endpoint"
+curl -sf "${BASE}/api/usage" | node -e '
+let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{
+  const j=JSON.parse(s).usage;
+  if(typeof j.geoapify?.used!=="number" || typeof j.geoapify?.available!=="number" || typeof j.geoapify?.held!=="number") {
+    throw new Error("geoapify usage missing");
+  }
+  if(j.geoapify.available + j.geoapify.used + j.geoapify.held !== j.geoapify.dailyBudget) {
+    throw new Error("usage accounting mismatch");
+  }
+  if(typeof j.groq?.remaining!=="number" || typeof j.queuedRuns!=="number") {
+    throw new Error("groq or queue usage missing");
+  }
+  console.log("usage ok:", JSON.stringify(j.geoapify), "queued:", j.queuedRuns);
+});'
+
 echo "==> checking discovery routes"
 curl -sf "${BASE}/api/runs" | node -e '
 let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{

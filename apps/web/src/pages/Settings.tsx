@@ -20,6 +20,7 @@ function configOf(settings: Settings): SettingsConfig {
     planYields: settings.planYields,
     narrative: settings.narrative,
     demo: settings.demo,
+    full: settings.full,
   };
 }
 
@@ -53,6 +54,7 @@ export function SettingsPage() {
   const dirty = JSON.stringify(configOf(draft)) !== JSON.stringify(configOf(settings));
   const exportsChanged = draft.exports.enabled !== settings.exports.enabled;
   const demoChanged = draft.demo.enabled !== settings.demo.enabled;
+  const fullChanged = draft.full.enabled !== settings.full.enabled;
 
   const setSegmentEnabled = (id: string, enabled: boolean) => {
     setDraft((current) => ({
@@ -116,6 +118,7 @@ export function SettingsPage() {
   };
 
   const demo = draft.demo;
+  const full = draft.full;
 
   return (
     <div className="space-y-6">
@@ -192,8 +195,46 @@ export function SettingsPage() {
       </section>
 
       <section className="card p-5">
-        <h2 className="text-lg font-semibold">Run mode</h2>
-        <label className="choice-row mt-3">
+        <h2 className="text-lg font-semibold">Run modes</h2>
+        <p className="mt-1 text-sm text-[color:var(--text-dim)]">
+          Full is the default when enabled. Demo stays available as a small option. Each run uses the limits for
+          its own mode, even if settings change later.
+        </p>
+        <label className="choice-row mt-4">
+          <input
+            type="checkbox"
+            checked={draft.full.enabled}
+            onChange={(event) =>
+              setDraft((current) => ({ ...current, full: { ...current.full, enabled: event.target.checked } }))
+            }
+          />
+          <span>
+            <span className="block font-medium">Full runs (Cloudflare Workers Paid plan)</span>
+            <span className="block text-xs text-[color:var(--text-dim)]">
+              Production-scale discovery with all categories. External requests are capped below the Workers Paid
+              per-request limit.
+            </span>
+          </span>
+        </label>
+        <div className="mt-3 max-w-xs">
+          <label className="field">
+            <span>Full external request budget per run</span>
+            <input
+              type="number"
+              min={10}
+              max={10000}
+              className="input"
+              value={full.externalSubrequestBudget}
+              onChange={(event) =>
+                setDraft((current) => ({
+                  ...current,
+                  full: { ...current.full, externalSubrequestBudget: Number(event.target.value) },
+                }))
+              }
+            />
+          </label>
+        </div>
+        <label className="choice-row mt-4">
           <input
             type="checkbox"
             checked={draft.demo.enabled}
@@ -202,10 +243,9 @@ export function SettingsPage() {
             }
           />
           <span>
-            <span className="block font-medium">Demo mode (Cloudflare Workers Free plan)</span>
+            <span className="block font-medium">Demo runs (Cloudflare Workers Free plan)</span>
             <span className="block text-xs text-[color:var(--text-dim)]">
-              Keeps runs small so they stay under the free-plan request limit. Turn off only after Workers Paid is
-              active — Full runs will then become available.
+              Keeps runs small so they stay under the free-plan request limit.
             </span>
           </span>
         </label>
@@ -376,12 +416,17 @@ export function SettingsPage() {
               Excel exports will be {draft.exports.enabled ? "enabled" : "disabled"}.
             </p>
           )}
+          {fullChanged && (
+            <p className="font-medium text-[color:var(--text)]">
+              Full runs will be turned {draft.full.enabled ? "on" : "off"}.
+              {draft.full.enabled
+                ? " Full requires the Cloudflare Workers Paid plan."
+                : " Only Demo runs will be available."}
+            </p>
+          )}
           {demoChanged && (
             <p className="font-medium text-[color:var(--text)]">
               Demo mode will be turned {draft.demo.enabled ? "on" : "off"}.
-              {draft.demo.enabled
-                ? " Full runs will be blocked."
-                : " Full runs require the Workers Paid plan."}
             </p>
           )}
         </div>

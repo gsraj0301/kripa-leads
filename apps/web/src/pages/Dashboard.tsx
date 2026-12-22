@@ -1,6 +1,8 @@
+import { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
+import type { UsageResponse } from "@kripa/shared";
 import { useAppData } from "../context";
-import { formatDate, isRunActive, runStatusChipClass, runStatusLabel } from "../helpers";
+import { apiJson, formatDate, isRunActive, runStatusChipClass, runStatusLabel } from "../helpers";
 
 export function DashboardPage() {
   const { me, settings, runs } = useAppData();
@@ -8,8 +10,43 @@ export function DashboardPage() {
   const recentRuns = [...runs]
     .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
     .slice(0, 4);
-  const demoEnabled = settings.demo?.enabled ?? true;
+  const demoEnabled = settings.demo?.enabled ?? false;
+  const fullEnabled = settings.full?.enabled ?? false;
   const activeRuns = runs.filter((run) => isRunActive(run.status)).length;
+  const [usage, setUsage] = useState<UsageResponse["usage"] | null>(null);
+  const [usageError, setUsageError] = useState<string | null>(null);
+
+  const refreshUsage = useCallback(async () => {
+    try {
+      const body = await apiJson<UsageResponse>("/api/usage");
+      setUsage(body.usage);
+      setUsageError(null);
+    } catch (error) {
+      setUsageError(error instanceof Error ? error.message : "Usage is unavailable.");
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshUsage();
+  }, [refreshUsage, runs]);
+
+  const geo = usage?.geoapify ?? null;
+  const modeSummary =
+    fullEnabled && demoEnabled
+      ? "Full (default) + Demo"
+      : fullEnabled
+        ? "Full"
+        : demoEnabled
+          ? "Demo"
+          : "None enabled";
+  const modeDetail =
+    fullEnabled && demoEnabled
+      ? "Full production runs are the default; Demo remains available."
+      : fullEnabled
+        ? "Production-scale runs are available."
+        : demoEnabled
+          ? "Small real sample per run, sized for the free plan."
+          : "Enable Full or Demo in Settings.";
 
   return (
     <div className="space-y-8">
@@ -35,7 +72,7 @@ export function DashboardPage() {
           <div className="eyebrow">Signed in as</div>
           <div className="mt-1 font-medium">{me.actor.email}</div>
           <div className="text-sm text-[color:var(--text-dim)]">
-            {me.role === "admin" ? "Admin" : "Reviewer"} · {demoEnabled ? "Demo mode" : "Full tier available"}
+            {me.role === "admin" ? "Admin" : "Reviewer"} · {modeSummary}
           </div>
         </div>
       </section>
@@ -57,13 +94,9 @@ export function DashboardPage() {
 
       <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <div className="card p-4">
-          <div className="eyebrow">Run mode</div>
-          <div className="mt-1 text-xl font-semibold">{demoEnabled ? "Demo" : "Full tier"}</div>
-          <p className="mt-1 text-xs text-[color:var(--text-dim)]">
-            {demoEnabled
-              ? "Small real sample per run, sized for the free plan."
-              : "Production-scale runs are available."}
-          </p>
+          <div className="eyebrow">Run modes</div>
+          <div className="mt-1 text-xl font-semibold">{modeSummary}</div>
+          <p className="mt-1 text-xs text-[color:var(--text-dim)]">{modeDetail}</p>
         </div>
         <div className="card p-4">
           <div className="eyebrow">Business types</div>
@@ -80,10 +113,14 @@ export function DashboardPage() {
           </p>
         </div>
         <div className="card p-4">
-          <div className="eyebrow">Daily data budget</div>
-          <div className="mt-1 text-xl font-semibold">{settings.discovery.dailyCreditBudget}</div>
+          <div className="eyebrow">Data budget today</div>
+          <div className="mt-1 text-xl font-semibold tabular-nums">
+            {geo ? `${geo.available} left` : settings.discovery.dailyCreditBudget}
+          </div>
           <p className="mt-1 text-xs text-[color:var(--text-dim)]">
-            Credits shared across today&apos;s runs.
+            {geo
+              ? `${geo.used} used · ${geo.held} held of ${geo.dailyBudget} credits.${usage && usage.queuedRuns > 0 ? ` ${usage.queuedRuns} queued for ${formatDate(geo.resetsAt)}.` : ""}`
+              : usageError ?? "Credits shared across today's runs."}
           </p>
         </div>
       </section>

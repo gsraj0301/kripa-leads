@@ -125,7 +125,7 @@ function getVerdict(
     const reason = "reason" in explain ? explain.reason : "unknown";
     if (reason === "no_usable_text") return "cannot_assess";
     if (reason === "extraction_failed") return "cannot_assess";
-    if (reason === "run_token_budget") return "cannot_assess";
+    if (reason === "run_token_budget" || reason === "subrequest_limit") return "cannot_assess";
     if (reason === "extraction_disabled") return "cannot_assess";
     if (reason === "no_website") return "cannot_assess";
     return "cannot_assess";
@@ -147,6 +147,8 @@ function buildNotScoredReason(
         return "The AI reading step failed (temporary service limit). Fit cannot be assessed; you can retry.";
       case "run_token_budget":
         return "The AI reading budget for this run was exhausted. Fit cannot be assessed for remaining prospects.";
+      case "subrequest_limit":
+        return "The run's external-request budget was reached before this prospect could be read. Fit cannot be assessed.";
       case "extraction_disabled":
         return "AI reading is turned off in settings. Fit cannot be assessed.";
       default:

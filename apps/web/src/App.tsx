@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Route, Routes } from "react-router-dom";
 import type { MeResponse, Run, RunListResponse, Settings, SettingsResponse } from "@kripa/shared";
 import { AppDataContext, type AppDataValue } from "./context";
-import { apiJson, isRunActive } from "./helpers";
+import { apiJson, runPollMs } from "./helpers";
 import { Layout } from "./components/Layout";
 import { DashboardPage } from "./pages/Dashboard";
 import { NewRunPage } from "./pages/NewRun";
@@ -53,15 +53,15 @@ export function App() {
     };
   }, []);
 
-  const hasActiveRun = runs.some((run) => isRunActive(run.status));
+  const pollMs = runPollMs(runs.map((run) => run.status));
 
   useEffect(() => {
-    if (state.status !== "ready" || !hasActiveRun) return;
+    if (state.status !== "ready" || pollMs === null) return;
     const timer = setInterval(() => {
       void refreshRuns().catch(() => undefined);
-    }, 3000);
+    }, pollMs);
     return () => clearInterval(timer);
-  }, [state.status, hasActiveRun, refreshRuns]);
+  }, [state.status, pollMs, refreshRuns]);
 
   const setSettings = useCallback((settings: Settings) => {
     setState((current) =>

@@ -20,12 +20,23 @@ export function isResourceLimitError(message: string): boolean {
   );
 }
 
-export class DemoBudgetExceeded extends Error {
-  constructor(public readonly used: number, public readonly limit: number) {
+export class SubrequestBudgetExceeded extends Error {
+  constructor(
+    public readonly used: number,
+    public readonly limit: number,
+    public readonly label: string = "Run",
+  ) {
     super(
-      `Demo external-subrequest budget exhausted: ${used}/${limit} used. Stopping the demo run before exceeding the Workers Free plan cap.`,
+      `${label} external-subrequest budget exhausted: ${used}/${limit} used. Stopping before exceeding the configured plan limit.`,
     );
-    this.name = "DemoBudgetExceeded";
+    this.name = "SubrequestBudgetExceeded";
+  }
+}
+
+/** @deprecated Use SubrequestBudgetExceeded. Kept for older imports. */
+export class DemoBudgetExceeded extends SubrequestBudgetExceeded {
+  constructor(used: number, limit: number) {
+    super(used, limit, "Demo");
   }
 }
 
@@ -35,7 +46,7 @@ export interface BudgetedFetch {
   limit: number;
 }
 
-export function createBudgetedFetch(limit: number): BudgetedFetch {
+export function createBudgetedFetch(limit: number, label = "Run"): BudgetedFetch {
   let used = 0;
   const globalFetch = globalThis.fetch as typeof fetch;
   const fetchFn: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response> = async (
@@ -46,10 +57,22 @@ export function createBudgetedFetch(limit: number): BudgetedFetch {
     // (including failed ones and redirects), so we must stop before crossing the
     // plan cap rather than after. This keeps the demo under the hard limit.
     if (used + 1 > limit) {
-      throw new DemoBudgetExceeded(used, limit);
+      throw new SubrequestBudgetExceeded(used, limit, label);
     }
     used += 1;
     return globalFetch(input, init);
   };
   return { fetch: fetchFn, used: () => used, limit };
+}
+
+export function sanitizeErrorMessage(message: string): string {
+  return message
+    .replace(/([?&]apiKey=)[^&\s]+/gi, "$1[redacted]")
+    .replace(/(authorization:\s*bearer\s+)\S+/gi, "$1[redacted]")
+    .replace(/(\bbearer\s+)[A-Za-z0-9._~+/=-]+/g, "$1[redacted]")
+    .replace(/\b(gsk_|sk-)[A-Za-z0-9_-]{8,}/g, "[redacted]")
+    .replace(/[\u0000-\u001f\u007f]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 500);
 }

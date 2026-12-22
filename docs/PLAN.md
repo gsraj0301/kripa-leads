@@ -1,6 +1,6 @@
 # PLAN — Kripa Lead Discovery and Qualification
 
-Status: M1–M7 deployed at `leads.kripa.tech` (Worker version `3c62e9d1-c89c-405c-836e-e6992c438c1b`). Migrations `0001`–`0008` applied remotely. Excel exports are enabled for the demo at settings config v6 (2026-12-22); admin-gated, Kripa sign-off still pending.
+Status: M1–M7 plus budget hardening deployed at `leads.kripa.tech` (Worker version `ac83818f-eff4-412c-a024-66246a4f79cf`). Migrations `0001`–`0009` applied remotely. Settings config v8 enables Full (default, 9,500 external-subrequest budget), Demo (selectable, ≤45), and admin-gated Excel exports. Excel exports remain provisional pending Kripa sign-off.
 Last updated: 2026-12-22.
 
 ## 1. Objective
@@ -24,7 +24,7 @@ No outreach is sent. No lead is auto-qualified. No prospect is contacted by the 
 | Discovery | Geoapify Places + Place Details + Geocoding. Free plan. No Google Places. |
 | Frontend | React + TypeScript + Vite + Tailwind. Normal browser app, not a PWA. |
 | Auth | Cloudflare Access, One-time PIN (no external IdP). JWT validated with `jose`. Roles (admin/reviewer) derived from `ADMIN_EMAILS`. |
-| Storage | D1 only. No R2. Seven tables. |
+| Storage | D1 only. No R2. Nine tables (including `daily_budget_ledger` and `run_budget_holds`). |
 | Scoring | Two scores: Fit and Contactability, 0-100 each. No composite. |
 | Scoring engine | Groq extracts tags and quotes; pure code computes scores. |
 | Export | Client-side SheetJS CE, cap 5,000 rows. No server archive. |
@@ -56,36 +56,40 @@ spikes/geoapify_probe.mjs  M0 only, not production code
 
 ## 4. Data model
 
-Seven tables. All configuration lives in `settings`; nothing scoring-related is hardcoded.
+Nine tables. All configuration lives in `settings`; nothing scoring-related or budget/limit-related is hardcoded.
 
 ### `runs`
-`id`, `area`, `resolved_place_id`, `resolved_area_label`, `segment_ids_json`, `include_previously_delivered`, `plan_json`, `segments_snapshot_json`, `scoring_snapshot_json`, `scoring_config_version`, `status` (`draft|planned|approved|discovering|enriching|scoring|review|exported|failed|paused`), `counts_json`, `created_at`, `approved_at`, `approved_by`.
-
-`counts_json` holds `raw`, `valid`, `enriched`, `not_scored`, `scored`, `below_floor`, `review`, `qualified`, `exported`, `credits_used`, `tokens_in`, `tokens_out`, `extraction_calls`, `extraction_failures`, `quote_failures`.
+`id`, `area_text`, `resolved_place_id`, `resolved_label`, `segment_ids_json`, `include_previously_delivered`, `mode` (`demo|full`), `plan_json`, `segments_snapshot_json`, `scoring_snapshot_json`, `scoring_config_version`, `status` (`planned|queued|discovering|enriching|scoring|running|paused|completed|exported|failed|cancelled`), `counts_json`, queue metadata, pause metadata, `created_at`, `updated_at`.
 
 ### `prospects`
-`id`, `run_id`, `segment_id`, `source`, `source_id`, `company_key`, `name`, `category`, `address`, `city`, `phone`, `website`, `email`, `lat`, `lng`, `status` (`raw|valid|enriched|not_scored|scored|review|qualified|rejected|below_floor`), `fit_score`, `fit_band`, `contactability_score`, `contactability_band`, `tags_json`, `facts_json`, `score_explain_json`, `score_config_version`, `needs_manual_contact_research`, `provenance_json`, `enrichment_json`, `created_at`, `updated_at`.
+`id`, `run_id`, `segment_id`, `company_key`, `name`, `website`, `phone`, `email`, `address`, `city`, `state`, `postcode`, `latitude`, `longitude`, `status`, `fit_score`, `fit_band`, `contactability_score`, `contactability_band`, `tags_json`, `facts_json`, `score_explain_json`, `needs_manual_contact_research`, `provenance_json`, `enrichment_json`, `created_at`, `updated_at`.
 
 `provenance_json` maps each field to `{source, source_url, retrieved_at, kind: verified|extracted|assumed}`.
 
 ### `deliveries`
-`company_key` (primary key), `first_run_id`, `first_delivered_at`, `last_run_id`, `last_delivered_at`.
+`company_key` (primary key), `name`, `domain`, `first_run_id`, `first_delivered_at`, `last_delivered_at`, `export_count`.
 
 ### `events`
-`id`, `run_id`, `prospect_id`, `type`, `actor_email`, `payload_json`, `created_at`. Includes `lead_label` events for calibration.
+`id`, `run_id`, `prospect_id`, `event_type`, `payload_json`, `actor_email`, `created_at`. Includes `lead_label` events for calibration.
 
 ### `settings`
-`key`, `value_json`, `updated_at`, `updated_by`. Holds segments, rubric points, floors, budgets, retention, do-not-contact list reference, geocode cache.
+`id=1`, `config_json`, `config_version`, `approved`, `provisional`, `provisional_reason`, `updated_at`, `updated_by`. Holds segments, rubric points, floors, budgets, retention, exports, demo/full configuration, and approval state.
 
 ### `exports`
-`id`, `run_id`, `row_count`, `created_at`, `actor_email`.
+`id`, `run_id`, `row_count`, `filename`, `filters_json`, `actor_email`, `created_at`.
 
 ### `do_not_contact`
 `company_key`, `reason`, `requested_at`, `requested_by`, `expires_at`. Checked at export and at discovery; populated by prospect rejection.
 
+### `daily_budget_ledger`
+`date` (UTC date primary key), spent Geoapify credits, backfill/version metadata. Seeded to the configured daily budget.
+
+### `run_budget_holds`
+`run_id`, reserved credits, hold state, timestamps. Reserved atomically at plan/start, released on failure/cancel, and spent progressively during execution.
+
 ## 5. Pipeline
 
-1. **Plan.** Operator enters area and segment(s). Client calls Geocoding, shows candidates if confidence is low, stores `resolved_place_id`. Plan shows estimated provider credits, Groq tokens, and minutes. Human approves; snapshot is frozen.
+1. **Plan.** Operator enters area and segment(s). Client calls Geocoding, shows candidates if confidence is low, stores `resolved_place_id`. Plan shows estimated provider credits, Groq tokens, and minutes. Creation snaps settings and estimates, then atomically reserves UTC-day Geoapify credits. Shortfall blocks creation with widening options unless the operator explicitly queues the run for the next UTC reset. Starting does not spend quota beyond the reservation until the operator confirms.
 2. **Discovery.** For each segment category: Places query with `filter=place:<resolved_place_id>`, `limit=500` (paged). Dedupe by `place_id`, then by `company_key` (normalized domain, else E.164 phone, else name+city). Drop `deliveries` unless the toggle is on. Also drop companies on the `do_not_contact` suppression list. Store `raw` with provenance.
 3. **Validation.** Require name plus at least one of phone, website, email. Assign `valid`; write counts. No silent drops.
 4. **Enrichment.** Fetch up to 3 same-registrable-domain pages. SSRF guard: manual redirects, DoH A/AAAA checks, block private and link-local ranges. Extract facts with HTMLRewriter: HTTP status, HTTPS, final URL, emails, phones, contact form, social links, copyright year. Respect `robots.txt` via `caches.default`. Per-page timeout 10s, per-prospect budget 60s. Failure degrades to `enriched` with partial facts.
@@ -94,7 +98,7 @@ Seven tables. All configuration lives in `settings`; nothing scoring-related is 
 7. **Review.** Human approves or rejects. `qualified` only by human action. Reject writes the domain to `do_not_contact` suppression list. Approving a `not_scored` prospect requires a note. `below_floor` stays visible, never deleted.
 8. **Export.** Client downloads xlsx; server records `exports` and upserts `deliveries`.
 
-Workflow granularity: one instance per run; steps batch 20-25 prospects to stay under the 1 MiB step-result cap; `step.do` retries with idempotency keys.
+Workflow granularity: one instance per run, with a mode-specific external-subrequest cap (`Demo` 45 / `Full` 9,500 default) wrapping the instance fetch. Paid steps use no automatic retries. Queued runs are started FIFO by a `* * * * *` Cron Trigger, at most one per tick at/after the UTC reset, reserving credits at execution and deferring boundary lookup until then. Groq quota shortfalls pause with `step.sleep` until the next UTC reset.
 
 ## 6. Discovery provider
 
@@ -229,7 +233,7 @@ Sheets: `Prospects` (attribution note in row 1; Fit and Contactability scores an
 
 Shortfall: if valid prospects are below the requested target, report the gap and offer widening options (expand area, add categories, lower the floor). Never pad.
 
-On export, server records `exports`, upserts `deliveries`, and sets `run.status = exported`. Admin-only and gated by `settings.exports.enabled`; enabled for the demo at config v6 on 2026-12-22. Remote config remains provisional (`approved=0`, `provisional=1`). Server export includes `scored` + `qualified` prospects only, applies delivered/suppression filters, and caps at 5,000 rows.
+On export, server records `exports`, upserts `deliveries`, and sets `run.status = exported`. Admin-only and gated by `settings.exports.enabled`; still enabled at config v8. Remote config remains provisional (`approved=0`, `provisional=1`). Server export includes `scored` + `qualified` prospects only, applies delivered/suppression filters, and caps at 5,000 rows.
 
 ## 11. Auth
 
@@ -348,11 +352,23 @@ Implemented and deployed:
 
 ### M6 — Export
 
-Implemented and deployed, admin-only and gated behind `settings.exports.enabled`: client xlsx with attribution and provenance; deliveries write; include-previously-delivered toggle; exports audit; shortfall and widening options. Enabled for the demo at config v6 on 2026-12-22.
+Implemented and deployed, admin-only and gated behind `settings.exports.enabled`: client xlsx with attribution and provenance; deliveries write; include-previously-delivered toggle; exports audit; shortfall and widening options. Originally enabled for the demo at config v6 on 2026-12-22 and still enabled at config v8.
 
 ### M7 — Calibration and hardening
 
 Kripa labels ~20 prospects good/bad. Present as a sanity check, not proof: 70% top-half agreement is 20 points above chance and noisy at n=20. Any disagreement is fixed by editing weights in settings and re-scoring stored tags, never by code changes. Book the 60-90 minute labeling session when M1 starts, targeting the day after the first export. Also: purge job, run warnings, README.
+
+### M8 — Budget hardening, holds, and queue
+
+Implemented and deployed:
+
+- UTC-day Geoapify credit ledger (`daily_budget_ledger`) with atomic per-run reservations in `run_budget_holds`. Area geocode/geocoding credits and planning credits are charged immediately; execution reserves up front and flushes actual spend progressively.
+- `GET /api/usage` exposes live ledger state, holds, queue, and reset time. Non-admin reviewers can read it; no budget can be bypassed.
+- Insufficient budget blocks run creation by default with shortfall details and widening advice. The operator can explicitly choose `queueIfInsufficient` to create a `queued` run; impossible requirements exceeding the whole daily budget are rejected.
+- `* * * * *` Cron Trigger starts at most one queued run per tick FIFO after the UTC reset, with a deterministic Workflow ID and atomic reservation before start. Deferred boundary lookup/spend is resolved at execution. Runs can be cancelled while queued/planned.
+- Workflows enforce caps from the run snapshot: Demo ≤45, Full configured (default 9,500). Paid workflow steps do not retry automatically. Budget/subrequest failures release holds, record a failure/warning event, and surface actionable advice; Groq quota pauses use `step.sleep` until next UTC reset and resume.
+- Web app exposes live day budget/credits/queue on Dashboard, a Full/Demo mode selector and budget check/queue option on New run, queued/paused/cancelled/failed states + usage + cancel action on Run detail, queue metadata on Runs, and Full enablement + external-subrequest budget in admin Settings. Polling adapts to active/queued/paused states.
+- Verification: 148 unit tests across 10 files, typecheck, web build, and local smoke (including `/api/usage` assertions) pass. Migration `0009_budget_ledger_and_run_queue.sql` applied remotely, and config v8 enables Full (default) and Demo.
 
 ## 14. Open questions
 
@@ -397,33 +413,34 @@ Kripa labels ~20 prospects good/bad. Present as a sanity check, not proof: 70% t
 | 2026-12-22 | Routed web app + role split | Web app split into Dashboard, New run, Runs, Run detail, Settings (admin only), and Not found pages; react-router-dom 6; `ADMIN_EMAILS` role enforcement via `requireAdmin`; `/api/me` returns role + Access logout URL; security headers; 138 tests across 9 files; typecheck, build:web, smoke pass. |
 | 2026-12-22 | Deploy + exports enabled for demo | Worker `cba72e16-d30b-4f41-aaf4-fe707f7b4449`; settings config v6 `exports.enabled=true` with `settings_updated` and `exports_toggled` audit events; config remains provisional (`approved=0`); remote demo includes migrations `0001`–`0008`. |
 | 2026-12-22 | Admin email + navbar alignment | `ADMIN_EMAILS` adds `gsurya@swasthicomputers.com`; app navbar brand/nav anchored left with user controls right; Worker `3c62e9d1-c89c-405c-836e-e6992c438c1b`; 138 tests pass. |
+| 2026-12-22 | Budget hardening deploy | Migration `0009` applied remotely; 148 tests across 10 files, typecheck/build:web/smoke pass; Worker `ac83818f-eff4-412c-a024-66246a4f79cf`; config v8 enables Full (default, budget 9,500), Demo, and exports with audit event. |
 
 ## 16. Deployment tiers (Demo / Full)
 
 The Cloudflare Workers Free plan caps external subrequests at **50 per Workflow _instance_** (not per step); retries and redirects inside a step share that budget, so chunking steps does **not** reset it. A full-scale Chennai-style run needs roughly 5,000–8,000 external subrequests per instance and cannot complete on Free.
 
-| | Demo tier (Free) | Full tier (Paid) |
+| | Demo tier | Full tier |
 |---|---|---|
-| Purpose | Real end-to-end demo for Kripa | Production-scale runs |
-| Subrequest cap per instance | ≤ ~45 external (headroom under 50) | 10,000 default; up to 10M configurable |
-| Typical run size | ≤4 scored prospects | Hundreds |
+| Purpose | Small real demonstration run for Kripa | Production-scale runs |
+| Availability | Selectable when `settings.demo.enabled=true` | Default when `settings.full.enabled=true`; requires Workers Paid |
+| Subrequest cap per instance | 45 external (headroom under Free's 50) | `settings.full.externalSubrequestBudget`, default 9,500 (Paid permits 10,000) |
 | Discovery | 2 category searches + 5 place-details (manufacturer + trade interleaved) | All enabled categories × maxResultsPerCategory |
-| Enrichment | ≤ 5 websites × ≤ 2 pages | Settings-driven (default 3 pages/site) |
-| Extraction | ≤ 4 Groq calls | One per usable prospect |
+| Enrichment | ≤5 websites × ≤2 pages | Settings-driven (default 3 pages/site) |
+| Extraction | ≤4 Groq calls | One per usable prospect |
 | Data | Real Geoapify/Groq/website fetches | Real fetches |
-| UI badge | `Demo` | `Full` (disabled placeholder when Free) |
+| UI badge | `Demo` | `Full` |
 
-Both tiers share `@kripa/shared`, `@kripa/db`, and `@kripa/workflows`. The Full tier is preserved as the production path and shown as a placeholder requiring Workers Paid; nothing scoring-related is hardcoded. A hard `externalSubrequestBudget` guard (default 45) wraps injected `fetch` and stops a demo run gracefully if the budget is reached.
+The cap wraps the entire Workflow instance fetch, not individual steps; retries/redirects share it. Mode comes from the run snapshot, not changing global settings. Budget/subrequest failures release the day-credit hold and surface advice to reduce scope. Full and Demo are both enabled remotely at config v8.
 
-See `NEW_PLAN.md` for the tier design record, caps, migrations `0004`–`0007`, and acceptance criteria.
+See `NEW_PLAN.md` for the design history, original tier caps, and migrations `0004`–`0007`.
 
 ## 17. Current deployed state (2026-12-22)
 
-- Worker `leads-kripa` version `3c62e9d1-c89c-405c-836e-e6992c438c1b` on `leads.kripa.tech`; D1 `leads-kripa`; migrations `0001`–`0008`.
-- Runtime: Node 24.13.1 (`.nvmrc`), Wrangler 4.176.0, TypeScript ESM workspaces; 138 unit tests across 9 files.
-- Web app: React 18 + React Router 6 + Vite 5 + Tailwind; pages Dashboard (`/`), New run (`/runs/new`), Runs (`/runs`), Run detail (`/runs/:id`), Settings (`/settings`, admin only), Not found.
-- Roles: `ADMIN_EMAILS` grants settings mutation/approval and export downloads; other Access-authenticated users review/plan/start runs. Cloudflare Access remains the authentication layer; no custom password system.
-- Exports: enabled for the demo at config v6 (`exports.enabled=true`), admin-only, with `settings_updated` and `exports_toggled` audit events. `approved=0`, `provisional=1`; Kripa sign-off on commercial terms, final rubric, and retention still pending.
+- Worker `leads-kripa` version `ac83818f-eff4-412c-a024-66246a4f79cf` on `leads.kripa.tech`; D1 `leads-kripa`; migrations `0001`–`0009`.
+- Runtime: Node 24.13.1 (`.nvmrc`), Wrangler 4.176.0, TypeScript ESM workspaces; 148 unit tests across 10 files; typecheck, web build, and smoke pass.
+- Web app: React 18 + React Router 6 + Vite 5 + Tailwind; pages Dashboard (`/`), New run (`/runs/new`), Runs (`/runs`), Run detail (`/runs/:id`), Settings (`/settings`, admin only), Not found. Dashboard/New run/Run detail surface live credit usage, holds, queue, shortfalls, and pause/failure states.
+- Roles: `ADMIN_EMAILS` grants settings mutation/approval and export downloads; other Access-authenticated users plan/start runs, review/edit contacts, and read `/api/usage`. Cloudflare Access remains the authentication layer; no custom password system.
+- Settings: config v8 has `demo.enabled=true`, `full={enabled:true, externalSubrequestBudget:9500}`, `exports.enabled=true`, `approved=0`, `provisional=1`; Kripa sign-off on commercial terms, final rubric, and retention still pending.
+- Budget/queue: Geoapify credits are tracked per UTC day in `daily_budget_ledger` with per-run `run_budget_holds`. Insufficient budget blocks creation unless the operator explicitly queues. A `* * * * *` Cron Trigger starts at most one queued run per tick FIFO after the UTC reset and reserves credits at execution. `/api/usage` exposes live state.
 - Access application policy must be confirmed manually to allow all intended Kripa staff emails.
-- Demo mode remains default (`≤45` external subrequests per Workflow instance); Full tier requires Workers Paid.
 - Required configuration: Worker secrets `GEOAPIFY_API_KEY`, `GROQ_API_KEY`, `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD`; vars `ENVIRONMENT=production`, `AUTH_DEV_BYPASS=false`, `ADMIN_EMAILS`. Never commit secrets or `.dev.vars`.

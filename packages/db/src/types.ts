@@ -23,6 +23,13 @@ export interface RunRow {
   scoring_config_version: number;
   status: string;
   counts_json: string;
+  queued_at: string | null;
+  queue_next_attempt_at: string | null;
+  queue_required_credits: number | null;
+  queue_attempts: number;
+  queue_last_error: string | null;
+  paused_until: string | null;
+  pause_reason: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -89,4 +96,18 @@ export interface ExportRow {
   filters_json: string;
   actor_email: string;
   created_at: string;
+}
+
+export interface DailyBudgetLedgerRow {
+  day: string;
+  used: number;
+  updated_at: string;
+}
+
+export interface RunBudgetHoldRow {
+  run_id: string;
+  day: string;
+  amount: number;
+  created_at: string;
+  updated_at: string;
 }

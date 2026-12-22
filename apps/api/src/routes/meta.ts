@@ -1,6 +1,7 @@
 import { Hono } from "hono";
-import { getEnabledSegments } from "@kripa/db";
+import { ensureSettings, getEnabledSegments } from "@kripa/db";
 import type { MeResponse, SegmentsResponse } from "@kripa/shared";
+import { getUsageResponse } from "../usage";
 import type { AppEnv } from "../env";
 import { accessLogoutUrl, isAdminActor } from "../auth";
 
@@ -16,4 +17,10 @@ metaRoutes.get("/me", (c) => {
 metaRoutes.get("/segments", async (c) => {
   const segments = await getEnabledSegments(c.env.DB);
   return c.json({ segments } satisfies SegmentsResponse);
+});
+
+metaRoutes.get("/usage", async (c) => {
+  const settings = await ensureSettings(c.env.DB);
+  const response = await getUsageResponse(c.env.DB, settings);
+  return c.json(response);
 });

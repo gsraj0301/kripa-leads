@@ -8,6 +8,7 @@ export const ApiErrorSchema = z.object({
     code: z.string().min(1),
     message: z.string().min(1),
     requestId: z.string().min(1).optional(),
+    details: z.unknown().optional(),
   }),
 });
 
@@ -47,6 +48,7 @@ export type ExportableStatus = (typeof EXPORTABLE_STATUSES)[number];
 
 export const RunStatusSchema = z.enum([
   "planned",
+  "queued",
   "discovering",
   "enriching",
   "scoring",

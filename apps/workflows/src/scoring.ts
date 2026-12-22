@@ -1,6 +1,6 @@
 import {
   createGroqProvider,
-  DemoBudgetExceeded,
+  SubrequestBudgetExceeded,
   EXTRACTION_DEFAULTS,
   extractProspect,
   GroqQuotaError,
@@ -61,7 +61,7 @@ export type ScoringStepResult =
   | { kind: "processed"; status: string; fitScore: number | null; usage: TokenUsage | null }
   | { kind: "quota"; retryAt: number }
   | { kind: "run_budget"; used: number }
-  | { kind: "demo_budget"; used: number }
+  | { kind: "subrequest_budget"; used: number }
   | { kind: "failed"; message: string }
   | { kind: "resource"; message: string };
 
@@ -318,14 +318,14 @@ export async function scoreNextProspect(
       provider,
     });
   } catch (error) {
-    if (error instanceof DemoBudgetExceeded) {
+    if (error instanceof SubrequestBudgetExceeded) {
       await markRemainingEnrichedNotScored(
         env.DB,
         runId,
-        "demo_limit",
-        "The demo subrequest budget was exhausted before this prospect could be extracted.",
+        "subrequest_limit",
+        "The run external-subrequest budget was exhausted before this prospect could be extracted.",
       );
-      return { kind: "demo_budget", used: error.used };
+      return { kind: "subrequest_budget", used: error.used };
     }
     if (error instanceof GroqQuotaError) {
       return { kind: "quota", retryAt: Math.max(error.retryAt, Date.now() + 1_000) };

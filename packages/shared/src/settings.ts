@@ -178,6 +178,18 @@ export const DEMO_DEFAULTS: DemoConfig = {
   externalSubrequestBudget: 45,
 };
 
+export const FullConfigSchema = z.object({
+  enabled: z.boolean().default(false),
+  externalSubrequestBudget: z.number().int().min(10).max(10_000).default(9_500),
+});
+
+export type FullConfig = z.infer<typeof FullConfigSchema>;
+
+export const FULL_DEFAULTS: FullConfig = {
+  enabled: false,
+  externalSubrequestBudget: 9_500,
+};
+
 export const ScoreThresholdsSchema = z.object({
   low: z.number().int().min(0).max(100),
   medium: z.number().int().min(0).max(100),
@@ -611,6 +623,7 @@ export const SettingsConfigSchema = z
     planYields: PlanYieldsSchema.default(PLAN_YIELDS_DEFAULTS),
     narrative: NarrativeConfigSchema.default(NARRATIVE_DEFAULTS),
     demo: DemoConfigSchema.default(DEMO_DEFAULTS),
+    full: FullConfigSchema.default(FULL_DEFAULTS),
   })
   .superRefine((config, ctx) => {
     const ids = new Set<string>();
@@ -893,4 +906,5 @@ export const DEFAULT_SETTINGS_CONFIG: SettingsConfig = {
   planYields: PLAN_YIELDS_DEFAULTS,
   narrative: NARRATIVE_DEFAULTS,
   demo: DEMO_DEFAULTS,
+  full: FULL_DEFAULTS,
 };

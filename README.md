@@ -2,13 +2,13 @@
 
 A lead discovery and qualification tool for Kripa Associates that finds businesses in a chosen area, enriches them from their own websites, scores them on two separate axes (Fit and Contactability), and exports a reviewed Excel sheet. It does not send outreach — nothing auto-qualifies and nothing auto-contacts.
 
-**Current deployment:** `https://leads.kripa.tech` behind Cloudflare Access (Worker version `3c62e9d1-c89c-405c-836e-e6992c438c1b`). Migrations `0001`–`0008` applied remotely. Excel exports are enabled for the demo configuration (config v6) and admin-gated.
+**Current deployment:** `https://leads.kripa.tech` behind Cloudflare Access (Worker version `ac83818f-eff4-412c-a024-66246a4f79cf`). Migrations `0001`–`0009` applied remotely. Settings config v8 enables Full (default, 9,500 external-subrequest budget), Demo (selectable, ≤45), and admin-gated Excel exports.
 
 ## Tech stack
 
 - **Runtime:** Node.js 24.13.1 (`.nvmrc`), TypeScript (ES modules), npm workspaces, Wrangler 4.176.0
 - **Worker:** Single Cloudflare Worker serving API routes, Workflows, and static assets
-- **Storage:** Cloudflare D1 — seven tables: `settings`, `runs`, `prospects`, `deliveries`, `events`, `exports`, `do_not_contact`
+- **Storage:** Cloudflare D1 — nine tables: `settings`, `runs`, `prospects`, `deliveries`, `events`, `exports`, `do_not_contact`, `daily_budget_ledger`, `run_budget_holds`
 - **Providers:** Geoapify (Places, Place Details, Geocoding), Groq (extraction), Cloudflare Access (auth)
 - **Frontend:** React 18 + React Router 6 + Vite 5 + Tailwind
 
@@ -19,7 +19,7 @@ apps/api         Hono API routes, auth middleware, role guards
 apps/web         React SPA: Dashboard, New run wizard, Runs, Run detail, Settings
 apps/workflows   LeadRunWorkflow: discovery → enrichment → scoring → completed
 packages/shared  Zod schemas, provider clients, SSRF guard, scoring, coverage, API shapes
-packages/db      D1 migrations (0001–0008) + queries
+packages/db      D1 migrations (0001–0009) + queries
 docs/            PLAN.md and architecture reference
 spikes/          M0 coverage diagnostics (not production code)
 scripts/         smoke-local.sh local D1 + Worker smoke test
@@ -56,16 +56,16 @@ Vars in `wrangler.jsonc`: `ENVIRONMENT=production`, `AUTH_DEV_BYPASS=false`, and
 
 ## Web app pages
 
-- **Dashboard** `/` — current mode, signed-in role, provisional configuration notice, recent runs, scoring explanation.
-- **New run** `/runs/new` — three-step wizard: area geocode, business type selection, run mode and estimate review.
-- **Runs** `/runs` — all runs with status and counts.
-- **Run detail** `/runs/:id` — start confirmation, live progress stages, run summary, not-assessed reasons, technical details, prospect review cards, "Why this score", per-prospect history, export preview, and admin-only Excel download.
-- **Settings** `/settings` — admin-only: enable/disable segments, demo mode, Excel exports, budgets, approval status, and audit notes.
+- **Dashboard** `/` — live UTC-day budget/credits/queue, signed-in role, provisional configuration notice, recent runs, scoring explanation.
+- **New run** `/runs/new` — three-step wizard: area geocode, business type selection, run mode and estimate/budget review. Shows shortfalls, AI pause notice, and optional queue-for-next-reset.
+- **Runs** `/runs` — all runs with status, queue/pause metadata, and counts.
+- **Run detail** `/runs/:id` — start confirmation, live progress stages, queued/paused/cancelled/failed states, live usage, warnings, cancel action, run summary, not-assessed reasons, technical details, prospect review cards, "Why this score", per-prospect history, export preview, and admin-only Excel download.
+- **Settings** `/settings` — admin-only: segments, Demo config, Full enablement and external-subrequest budget, Excel exports, daily credit budget, approval status, and audit notes.
 - **Not found** — fallback route.
 
 ## Pipeline
 
-1. **Plan** — operator enters area + segment(s), geocodes, chooses a place, selects mode, and creates a plan showing estimated credits, tokens, and minutes. Starting does not spend quota until the operator confirms.
+1. **Plan** — operator enters area + segment(s), geocodes, chooses a place, selects mode, and creates a plan showing estimated credits, tokens, and minutes. Creation atomically reserves daily credits; a shortfall blocks unless the operator explicitly queues for the next UTC reset. Starting does not spend quota until the operator confirms.
 2. **Discovery** — provider Places per category (paged), place details for contacts, dedupe, exclude previously delivered unless toggled on, and exclude `do_not_contact` domains.
 3. **Validation** — require name + at least one contact channel (phone/website/email).
 4. **Enrichment** — fetch up to 3 same-domain pages, SSRF guard, robots.txt via cache, extract facts with HTMLRewriter (two-pass).
@@ -83,13 +83,14 @@ Vars in `wrangler.jsonc`: `ENVIRONMENT=production`, `AUTH_DEV_BYPASS=false`, and
 ## Verification
 
 - `npm run typecheck` — clean across all workspaces.
-- `npm test` — 138 unit tests in 9 files pass.
-- `npm run smoke` — passes against real local D1 + Worker over HTTP, including dev admin role, settings, review, and export checks.
+- `npm test` — 148 unit tests in 10 files pass.
+- `npm run smoke` — passes against real local D1 + Worker over HTTP, including dev admin role, usage ledger, settings, review, and export checks.
 
 ## Deployment tiers
 
-- **Demo tier (Free plan):** bounded to ≤45 external subrequests per Workflow instance; enabled by `settings.demo.enabled`. New runs default to `demo`.
-- **Full tier (Paid plan):** production pipeline preserved in code; requires Workers Paid and is shown as a disabled placeholder on Free.
+- **Demo tier:** bounded to ≤45 external subrequests per Workflow instance; enabled by `settings.demo.enabled` and selectable as run mode `demo`.
+- **Full tier (default):** the production pipeline; enabled by `settings.full.enabled`, whose `externalSubrequestBudget` defaults to 9,500 (Workers Paid permits 10,000 per instance). Full is the default mode for new runs when enabled.
+- **Daily credit budget & queueing:** Geoapify credits (3,000/day default) are tracked per UTC day in `daily_budget_ledger` with per-run `run_budget_holds`. Shortfalls can be queued FIFO for the next UTC reset; a Cron Trigger (`* * * * *`) starts at most one queued run per tick and reserves its credits at execution. `/api/usage` exposes live usage/holds/queue state.
 
 ## Attribution (mandatory)
 

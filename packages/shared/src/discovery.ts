@@ -14,6 +14,8 @@ export const GeocodeCandidateSchema = z.object({
   lat: z.number().nullable(),
   lon: z.number().nullable(),
   confidence: z.number().nullable(),
+  bbox: z.object({ lon1: z.number(), lat1: z.number(), lon2: z.number(), lat2: z.number() }).nullable().default(null),
+  geometry: z.unknown().nullable().default(null),
 });
 
 export const GeocodeResponseSchema = z.object({
@@ -51,9 +53,64 @@ export interface DedupeResult {
 
 export interface CreditEstimate {
   geocode: number;
+  boundary: number;
   places: number;
   details: number;
   total: number;
+}
+
+export interface CategorySource {
+  id: string;
+  categories: string[];
+}
+
+/**
+ * Segment ids whose categories must survive a demo category cap. Manufacturers
+ * & traders runs search both factories and trade businesses, so their two
+ * categories take the first slots when the segment is selected.
+ */
+export const DEMO_PRIORITY_SEGMENT_IDS: readonly string[] = ["manufacturer_distributor"];
+
+export function prioritizeDiscoveryCategories(
+  segments: CategorySource[],
+  maxCategories: number,
+): string[] {
+  const ordered = [
+    ...segments.filter((segment) => DEMO_PRIORITY_SEGMENT_IDS.includes(segment.id)),
+    ...segments.filter((segment) => !DEMO_PRIORITY_SEGMENT_IDS.includes(segment.id)),
+  ];
+  const categories: string[] = [];
+  for (const segment of ordered) {
+    for (const category of segment.categories) {
+      if (!categories.includes(category)) categories.push(category);
+    }
+  }
+  const limit = Number.isFinite(maxCategories) ? Math.max(0, Math.trunc(maxCategories)) : categories.length;
+  return categories.slice(0, limit);
+}
+
+export function interleaveByCategory<T extends { category: string }>(
+  entries: Iterable<T>,
+  categories: string[],
+): T[] {
+  const byCategory = new Map<string, T[]>();
+  for (const entry of entries) {
+    const pool = byCategory.get(entry.category);
+    if (pool) pool.push(entry);
+    else byCategory.set(entry.category, [entry]);
+  }
+  const pools = categories
+    .map((category) => byCategory.get(category) ?? [])
+    .filter((pool) => pool.length > 0);
+  const ordered: T[] = [];
+  const longest = pools.reduce((max, pool) => Math.max(max, pool.length), 0);
+  for (let index = 0; index < longest; index += 1) {
+    for (const pool of pools) {
+      const entry = pool[index];
+      if (entry) ordered.push(entry);
+    }
+  }
+  return ordered;
 }
 
 export class GeoapifyError extends Error {
@@ -86,13 +143,13 @@ export interface GeoapifyClientOptions {
 const GEOAPIFY_BASE = "https://api.geoapify.com";
 const PAGE_SIZE = 500;
 
-function asRecord(value: unknown): JsonRecord | null {
+export function asRecord(value: unknown): JsonRecord | null {
   return value && typeof value === "object" && !Array.isArray(value)
     ? (value as JsonRecord)
     : null;
 }
 
-function asString(value: unknown): string | null {
+export function asString(value: unknown): string | null {
   return typeof value === "string" && value.trim() ? value.trim() : null;
 }
 
@@ -109,6 +166,42 @@ function propertiesOf(data: JsonRecord): JsonRecord[] {
     if (properties) out.push(properties);
   }
   return out;
+}
+
+function featureRecords(data: JsonRecord): JsonRecord[] {
+  const features = Array.isArray(data.features) ? data.features : [];
+  const out: JsonRecord[] = [];
+  for (const feature of features) {
+    const record = asRecord(feature);
+    if (record) out.push(record);
+  }
+  return out;
+}
+
+export function featureGeometry(feature: unknown): JsonRecord | null {
+  const record = asRecord(feature);
+  if (!record) return null;
+  return asRecord(record.geometry);
+}
+
+function bboxOf(feature: JsonRecord, properties: JsonRecord): { lon1: number; lat1: number; lon2: number; lat2: number } | null {
+  const raw = asRecord(feature.bbox) ?? asRecord(properties.bbox);
+  if (raw) {
+    const lon1 = asNumber(raw.lon1); const lat1 = asNumber(raw.lat1);
+    const lon2 = asNumber(raw.lon2); const lat2 = asNumber(raw.lat2);
+    if (lon1 !== null && lat1 !== null && lon2 !== null && lat2 !== null) {
+      return { lon1: Math.min(lon1, lon2), lat1: Math.min(lat1, lat2), lon2: Math.max(lon1, lon2), lat2: Math.max(lat1, lat2) };
+    }
+  }
+  const arr = Array.isArray(feature.bbox) ? feature.bbox : Array.isArray(properties.bbox) ? properties.bbox : null;
+  if (arr && arr.length === 4) {
+    const values = arr.map((v) => asNumber(v));
+    const lon1 = values[0]; const lat1 = values[1]; const lon2 = values[2]; const lat2 = values[3];
+    if (lon1 !== null && lat1 !== null && lon2 !== null && lat2 !== null && lon1 !== undefined && lat1 !== undefined && lon2 !== undefined && lat2 !== undefined) {
+      return { lon1: Math.min(lon1, lon2), lat1: Math.min(lat1, lat2), lon2: Math.max(lon1, lon2), lat2: Math.max(lat1, lat2) };
+    }
+  }
+  return null;
 }
 
 export function normalizeWebsite(value: unknown): string | null {
@@ -143,7 +236,7 @@ export function phoneDigits(value: unknown): string | null {
   return digits.length >= 7 ? digits : null;
 }
 
-function normalizedName(value: unknown): string | null {
+export function normalizedName(value: unknown): string | null {
   const raw = asString(value);
   if (!raw) return null;
   return raw.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim() || null;
@@ -294,16 +387,22 @@ export function creditsForPlaces(resultCount: number): number {
   return Math.max(1, Math.ceil(resultCount / 20));
 }
 
+export function boundaryRequestCost(featureCount: number, polygonCount: number): number {
+  return Math.max(1, Math.ceil(Math.max(0, featureCount) / 20)) + Math.max(0, polygonCount);
+}
+
 export function estimateDiscoveryCredits(
   categoryCount: number,
   maxResultsPerCategory: number,
+  boundaryCredits = 0,
 ): CreditEstimate {
   const categories = Math.max(0, categoryCount);
   const maxResults = Math.max(1, maxResultsPerCategory);
   const places = categories * creditsForPlaces(maxResults);
   const details = categories * maxResults;
   const geocode = 1;
-  return { geocode, places, details, total: geocode + places + details };
+  const boundary = Math.max(0, Math.trunc(boundaryCredits));
+  return { geocode, boundary, places, details, total: geocode + boundary + places + details };
 }
 
 export class GeoapifyClient {
@@ -418,11 +517,14 @@ export class GeoapifyClient {
     const data = await this.requestJson("/v1/geocode/search", params);
     this.addCredits(1);
     const candidates: GeocodeCandidate[] = [];
-    for (const properties of propertiesOf(data)) {
+    for (const feature of featureRecords(data)) {
+      const properties = asRecord(feature.properties);
+      if (!properties) continue;
       const placeId = asString(properties.place_id);
       const label = asString(properties.formatted);
       if (!placeId || !label) continue;
       const rank = asRecord(properties.rank);
+      const geometry = asRecord(feature.geometry);
       candidates.push({
         placeId,
         label,
@@ -435,9 +537,53 @@ export class GeoapifyClient {
         lat: asNumber(properties.lat),
         lon: asNumber(properties.lon),
         confidence: rank ? asNumber(rank.confidence) : null,
+        bbox: bboxOf(feature, properties),
+        geometry: geometry ? (geometry as unknown as Record<string, unknown>) : null,
       });
     }
     return candidates;
+  }
+
+  async placeBoundary(placeId: string, options: { label?: string | null; city?: string | null } = {}): Promise<JsonRecord | null> {
+    this.assertBudget(1);
+    const data = await this.requestJson("/v1/boundaries/part-of", {
+      id: placeId,
+      boundaries: "administrative",
+      geometry: "geometry_1000",
+      lang: "en",
+    });
+    const features = featureRecords(data);
+    const polygonCount = features.filter((feature) => {
+      const geometry = asRecord(feature.geometry);
+      return geometry && (geometry.type === "Polygon" || geometry.type === "MultiPolygon");
+    }).length;
+    const cost = boundaryRequestCost(features.length, polygonCount);
+    this.addCredits(cost);
+    const expected: string[] = [];
+    const label = options.label ?? null;
+    if (label) {
+      const first = normalizedName(label.split(",")[0]);
+      if (first) expected.push(first);
+    }
+    const city = normalizedName(options.city ?? null);
+    if (city) expected.push(city);
+    const normalizeProperty = (value: unknown): string | null => normalizedName(value);
+    const boundaryMatches = (properties: JsonRecord): boolean => {
+      const featurePlaceId = asString(properties.place_id);
+      if (featurePlaceId && featurePlaceId === placeId) return true;
+      if (expected.length === 0) return false;
+      const names = [normalizeProperty(properties.name), normalizeProperty(properties.city), normalizeProperty(properties.formatted)];
+      return expected.some((name) => names.some((value) => value === name));
+    };
+    for (const feature of features) {
+      const properties = asRecord(feature.properties);
+      if (!properties) continue;
+      if (!boundaryMatches(properties)) continue;
+      const geometry = asRecord(feature.geometry);
+      if (!geometry) continue;
+      if (geometry.type === "Polygon" || geometry.type === "MultiPolygon") return feature;
+    }
+    return null;
   }
 
   async searchPlaces(

@@ -17,15 +17,24 @@ import {
   updateRunStatus,
 } from "@kripa/db";
 import {
+  BoundarySchema,
   EXPORTABLE_STATUSES,
   GeocodeRequestSchema,
   GeoapifyClient,
   GeoapifyError,
   CreditBudgetError,
   ProspectListQuerySchema,
+  asRecord,
+  asString,
+  boundaryFromBbox,
+  boundaryFromGeocodeCandidate,
+  featureGeometry,
   ProspectStatusSchema,
   RunCreateSchema,
   estimateDiscoveryCredits,
+  normalizeBBox,
+  prioritizeDiscoveryCategories,
+  type Boundary,
   type ProspectListResponse,
   type RunListResponse,
   type RunResponse,
@@ -34,6 +43,10 @@ import type { AppEnv } from "../env";
 import { HttpError } from "../http";
 
 export const runRoutes = new Hono<AppEnv>();
+
+function boundaryFromBboxWithGeocode(placeId: string, bbox: unknown, label: string | null = null): Boundary | null {
+  return boundaryFromBbox(placeId, normalizeBBox(bbox), "geocode", label);
+}
 
 function geocodeError(error: unknown): HttpError {
   if (error instanceof CreditBudgetError) {
@@ -97,11 +110,28 @@ runRoutes.post("/runs", async (c) => {
     );
   }
 
-  const categories = [...new Set(selected.flatMap((segment) => segment.categories))];
-  const estimate = estimateDiscoveryCredits(
-    categories.length,
-    settings.discovery.maxResultsPerCategory,
-  );
+  const demoEnabled = settings.demo?.enabled ?? true;
+  const demo = settings.demo;
+  const mode = body.mode ?? "demo";
+  if (mode === "full" && demoEnabled) {
+    throw new HttpError(
+      400,
+      "paid_plan_required",
+      "Full-tier runs require Workers Paid. Use demo mode or enable the paid plan.",
+    );
+  }
+
+  const allCategories = [...new Set(selected.flatMap((segment) => segment.categories))];
+  const categories =
+    demoEnabled && mode === "demo"
+      ? prioritizeDiscoveryCategories(selected, demo.maxCategories)
+      : allCategories;
+  const maxResultsPerCategory =
+    demoEnabled && mode === "demo" ? demo.maxPlaceDetails : settings.discovery.maxResultsPerCategory;
+  const apiKey = c.env.GEOAPIFY_API_KEY?.trim();
+  const boundaryNeedsLookup = Boolean(apiKey) && (!body.boundary || body.boundary.kind === "bbox");
+  const boundaryReserve = boundaryNeedsLookup ? settings.discovery.boundaryCreditReserve : 0;
+  const estimate = estimateDiscoveryCredits(categories.length, maxResultsPerCategory, boundaryReserve);
   const today = new Date().toISOString().slice(0, 10);
   const usedToday = await getCreditsUsedOnDate(c.env.DB, today);
   if (usedToday + estimate.total > settings.discovery.dailyCreditBudget) {
@@ -113,25 +143,76 @@ runRoutes.post("/runs", async (c) => {
     );
   }
 
+  let boundary: Boundary | null = body.boundary ?? null;
+  let boundarySource: Boundary["source"] | "none" = boundary?.source ?? "none";
+  let serverGeocoded = false;
+  let geocodeCredits = 0;
+  let boundaryCredits = 0;
+  if (apiKey && (!boundary || boundary.kind === "bbox")) {
+    const client = new GeoapifyClient({ apiKey, minIntervalMs: settings.discovery.minIntervalMs });
+    try {
+      if (!boundary) {
+        serverGeocoded = true;
+        const geocode = await client.geocode(body.areaText, {
+          countryCode: settings.discovery.defaultCountryCode,
+        });
+        geocodeCredits = client.creditsUsed;
+        const candidate = geocode.find((item) => item.placeId === body.resolvedPlaceId) ?? null;
+        boundary = boundaryFromGeocodeCandidate(candidate ?? { placeId: body.resolvedPlaceId, label: body.resolvedLabel });
+        boundarySource = boundary?.source ?? "none";
+      }
+      try {
+        const feature = await client.placeBoundary(body.resolvedPlaceId, { label: body.resolvedLabel });
+        const record = feature ? featureGeometry(feature) : null;
+        const properties = record ? asRecord(record.properties) : null;
+        const featurePlaceId = properties ? asString(properties.place_id) : null;
+        const parsed = feature ? BoundarySchema.safeParse({
+          kind: "polygon",
+          source: "boundaries_api",
+          placeId: featurePlaceId ?? body.resolvedPlaceId,
+          label: body.resolvedLabel,
+          geometry: featureGeometry(feature),
+        }) : null;
+        if (parsed?.success) {
+          boundary = parsed.data;
+          boundarySource = "boundaries_api";
+        }
+      } catch {
+        boundary = boundary ?? boundaryFromBboxWithGeocode(body.resolvedPlaceId, null, body.resolvedLabel);
+      }
+      boundaryCredits = Math.max(0, client.creditsUsed - (serverGeocoded ? geocodeCredits : 0));
+    } catch {
+      boundary = boundary ?? boundaryFromBboxWithGeocode(body.resolvedPlaceId, null, body.resolvedLabel);
+    }
+  }
+
   const run = await createRun(c.env.DB, {
     areaText: body.areaText,
     resolvedPlaceId: body.resolvedPlaceId,
     resolvedLabel: body.resolvedLabel,
     segmentIds: selected.map((segment) => segment.id),
     includePreviouslyDelivered: body.includePreviouslyDelivered,
+    mode,
     plan: {
       estimate,
       categories,
-      maxResultsPerCategory: settings.discovery.maxResultsPerCategory,
+      mode,
+      maxResultsPerCategory,
       minIntervalMs: settings.discovery.minIntervalMs,
       dailyCreditBudget: settings.discovery.dailyCreditBudget,
       usedToday,
+      boundary,
+      boundarySource,
+      geocodeCredits,
+      boundaryCredits,
+      planningCredits: geocodeCredits + boundaryCredits,
     },
     segmentsSnapshot: { segments: selected },
     scoringSnapshot: {
       rubrics: Object.fromEntries(selected.map((segment) => [segment.id, settings.rubrics[segment.id]])),
       scoring: settings.scoring,
       extraction: settings.extraction,
+      boundary,
     },
     scoringConfigVersion: settings.configVersion,
   });
@@ -144,6 +225,11 @@ runRoutes.post("/runs", async (c) => {
       segmentIds: run.segmentIds,
       estimate,
       includePreviouslyDelivered: body.includePreviouslyDelivered,
+      boundary: boundary ? { kind: boundary.kind, source: boundary.source, placeId: boundary.placeId, label: boundary.label } : null,
+      boundarySource,
+      geocodeCredits,
+      boundaryCredits,
+      planningCredits: geocodeCredits + boundaryCredits,
     },
   });
   return c.json({ run } satisfies RunResponse, 201);
@@ -237,7 +323,7 @@ runRoutes.post("/runs/:id/export", async (c) => {
   const actorEmail = c.get("actor").email;
   const prospects = await listProspectsByRun(c.env.DB, run.id);
 
-  const exportableStatuses = new Set(EXPORTABLE_STATUSES);
+  const exportableStatuses = new Set<string>(EXPORTABLE_STATUSES);
   let exportable = prospects.filter((prospect) =>
     exportableStatuses.has(prospect.status),
   );

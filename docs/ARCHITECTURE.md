@@ -1,0 +1,328 @@
+# Kripa Leads — System Architecture
+
+## Overview
+
+Kripa Leads is a lead generation platform for Kripa Associates (CA firm in India). It searches Geoapify for businesses matching target segments (MSME, Manufacturers & Traders), enriches them via website scraping + LLM extraction, scores them against segment-specific rubrics, and exports qualified leads to Excel for sales follow-up.
+
+Deployed on Cloudflare Workers (Free tier for demo, Paid for production) with D1 database, Workers Workflows for long-running tasks, and Cloudflare Access for auth.
+
+---
+
+## High-Level Data Flow
+
+```
+┌─────────────────────────────────────────────────────────────────────────────┐
+│                         USER INTERACTION (Web UI)                           │
+│  1. Select area → Geocode → pick place → choose segment(s) → set mode      │
+│  2. Review run config (estimate credits, tokens, time)                     │
+│  3. Start run (demo ≤45 external subrequests, Full = all enabled cats)     │
+└─────────────────────────────────────────────────────────────────────────────┘
+                                    │
+                                    ▼
+┌─────────────────────────────────────────────────────────────────────────────┐
+│                         RUN CREATION (apps/api/routes/runs.ts)              │
+│  - Validate segments, compute estimate (Geoapify credits + tokens)         │
+│  - Resolve boundary: client polygon → bbox → Boundaries API (part-of)      │
+│  - Store run.plan with estimate, categories, boundary, planningCredits     │
+│  - Event: run_planned (boundary, geocodeCredits, boundaryCredits)          │
+└─────────────────────────────────────────────────────────────────────────────┘
+                                    │
+                                    ▼
+┌─────────────────────────────────────────────────────────────────────────────┐
+│                    WORKFLOW: LeadRunWorkflow (apps/workflows/src/index.ts)  │
+│  Runs as Durable Object (LEAD_RUN_WORKFLOW), step.do for each phase        │
+│  Budget: demo ≤45 external subrequests, Full = paid plan (10k default)     │
+└─────────────────────────────────────────────────────────────────────────────┘
+          │                    │                       │
+          ▼                    ▼                       ▼
+    ┌───────────┐       ┌───────────┐           ┌───────────┐
+    │ DISCOVERY │       │ ENRICHMENT│           │  SCORING  │
+    │ (steps)   │       │ (steps)   │           │ (steps)   │
+    └───────────┘       └───────────┘           └───────────┘
+          │                    │                       │
+          ▼                    ▼                       ▼
+    Geoapify search     Fetch pages          LLM extract →
+    + Place details     + code facts         Score (rubric)
+    → prospects         → enrichment         → confidence
+    → run_discovered    → enriched           → scored
+```
+
+---
+
+## Core Components
+
+### 1. API Layer (`apps/api/src/`)
+
+| Route | Purpose | Auth |
+|-------|---------|------|
+| `GET /api/health` | Public health check | None |
+| `POST /api/geocode` | Search places via Geoapify | `requireActor` |
+| `POST /api/runs` | Create run plan | `requireActor` |
+| `GET /api/runs` | List runs | `requireActor` |
+| `GET /api/runs/:id` | Get run details | `requireActor` |
+| `GET /api/runs/:id/prospects` | Paginated prospects with filters | `requireActor` |
+| `PATCH /api/runs/:id/prospects/:id` | Edit contact info | `requireActor` |
+| `POST /api/runs/:id/prospects/:id/:action` | Approve/reject/reset | `requireActor` |
+| `GET /api/runs/:id/events` | Run event history | `requireActor` |
+| `GET /api/me` | Current actor | `requireActor` |
+| `GET /api/segments` | Enabled segments | `requireActor` |
+| `GET /api/settings` | Get settings | `requireActor` |
+| `PUT /api/settings` | Update settings (admin) | `requireActor` |
+
+**Auth:** Cloudflare Access JWT (`Cf-Access-Jwt-Assertion` header) → `requireActor` middleware validates via remote JWKS, sets `actor = { email, mode: "access" }`. Dev bypass via `AUTH_DEV_BYPASS=true` + `ENVIRONMENT=development`.
+
+### 2. Shared Types & Logic (`packages/shared/`)
+
+| Module | Responsibility |
+|--------|----------------|
+| `boundary.ts` | `Boundary` schema (bbox/polygon), `geographyForPoint`, `pointInGeometry`, `partitionByBoundary` |
+| `discovery.ts` | `GeoapifyClient` (geocode, placeBoundary, searchPlaces, placeDetails), credit estimation, candidate models |
+| `scoring/score.ts` | `scoreProspect` → fit/contactability scores, bands, negative flags, public-sector/large-group flags, **confidence** |
+| `scoring/narrative.ts` | `buildProspectNarrative` → human-readable fit/contact components, verdict, watch-outs |
+| `scoring/types.ts` | `ScoreResult`, `ScoreExplanation`, `ComponentExplanation`, `ConfidenceExplanation` |
+| `enrichment/*` | Page fetch, text extraction, code facts (GSTIN, CIN), LLM extraction |
+| `extraction/quotes.ts` | `isValidQuote`, `quoteAppearsInText` quality gates |
+| `extraction/process.ts` | `extractProspect` → tags + counts, per-tag quote verification, failure diagnostics |
+| `settings.ts` | Zod schemas for all settings (segments, rubrics, discovery, enrichment, extraction, scoring, exports, narrative, demo) |
+| `segment.ts` | Segment schema (tags, categories, rubric weights, tagStrength, pageRestrictedTags, soloPolicy) |
+| `run.ts` | `Run`, `RunCounts`, `RunSchema` |
+| `prospect.ts` | `Prospect`, `Tag` schemas |
+| `errors.ts` | `GeoapifyError`, `CreditBudgetError`, `DemoBudgetExceeded`, `GroqQuotaError`, `HttpError` |
+
+### 3. Database (`packages/db/`)
+
+**Tables:**
+- `settings` (id=1, config_json, config_version, approved, provisional, provisional_reason)
+- `runs` (id, area_text, resolved_place_id, resolved_label, segment_ids, include_previously_delivered, mode, plan_json, segments_snapshot_json, scoring_snapshot_json, scoring_config_version, status, counts_json, created_at, updated_at)
+- `prospects` (id, run_id, segment_id, company_key, name, website, phone, email, address, city, state, postcode, latitude, longitude, fit_score, fit_band, contactability_score, contactability_band, tags_json, facts_json, score_explain_json, needs_manual_contact_research, provenance_json, enrichment_json, status, created_at, updated_at)
+- `deliveries` (company_key, name, domain, first_run_id, first_delivered_at, last_delivered_at, export_count)
+- `events` (id, run_id, prospect_id, event_type, payload_json, actor_email, created_at)
+- `exports` (id, run_id, row_count, filename, filters_json, actor_email, created_at)
+- `do_not_contact` (company_key, reason, requested_at, requested_by, expires_at)
+
+**Queries (`packages/db/src/queries/`):** CRUD + `summarizeEnrichment`, `summarizeScoring`, `summarizeGroqUsage`, `getCreditsUsedOnDate`, `getDeliveredCompanyKeys`, `getSuppressedKeys`, `getNextProspectForExtraction`, `markProspectNotScored`, `updateProspectScore`, `insertEvent`, `listProspectsForReview`, `listProspectsByRun`, `updateRunCounts`, `updateRunStatus`.
+
+### 4. Workflows (`apps/workflows/src/`)
+
+`LeadRunWorkflow` extends `WorkflowEntrypoint`. Runs as `LeadRunWorkflow` binding.
+
+**Steps:**
+1. `load-run-config` → settings, demo config, enrichment config
+2. `discover` → `discoverRun` (Geoapify search + place details, dedupe, outside-boundary filter, enterprise filter) → `run_discovered` event
+3. `enrich` (batched) → `enrichBatch` (fetch pages, extract text, extract code facts, LLM extract tags/counts) → `enrichment_completed` events
+4. `score` (loop) → `scoreNextProspect` (LLM extraction → merge code tags → score) → `prospect_scored` events
+5. `finalize` → `finalizeScoringCounts`, `emitQuoteWarningIfNeeded` → `run_completed` / `run_failed`
+
+**Budget:** Demo ≤45 external subrequests per Workflow instance (Cloudflare Free limit). Full tier uses `externalSubrequestBudget` from settings (default 10,000). `budgetedFetch` wraps `fetch` to enforce per-instance cap.
+
+### 5. Web UI (`apps/web/`)
+
+React + Vite + Tailwind. Single-page app.
+
+**Key views:**
+- **Area picker** → geocode → candidate list → select → estimate
+- **Run list** → status badges, actions (start, view, export)
+- **Run detail** → prospect table (filter by status, manual flag), inline contact editor, approve/reject/reset, research flag, per-prospect event history
+- **Explain panel** → per-component breakdown (serviceFit, size, tenure, geography, contactability sub-components), verified tags with quotes, watch-outs, not-verified items
+- **Export** → Excel workbook with attribution, provenance, raw quotes, configurable columns
+
+**State:** `LoadState` (loading/ready/error), `Run[]`, `GeocodeCandidate[]`, `Prospect[]`, `ReviewEvent[]`, auth actor from `/api/me`.
+
+---
+
+## Scoring Engine Detail
+
+### Fit Components (sum ≤ 100)
+
+| Component | Weight (msme) | Logic |
+|-----------|---------------|-------|
+| `serviceFit` | 50 | Sum of verified strong tags × tagPoints; weak tags × 0.5 |
+| `size` | 25 | `headcount` (0/8/15/10/4) + `offices` (0/6/10) |
+| `tenure` | 15 | `founded` (0/5/8) + `teamPage` (7 if present+verified) |
+| `geography` | 10 | `in`=10, `adjacent`=5, `outside`/`unknown`=0 |
+
+**Negative flags** (rubric.negativeFlags):
+- `directory_aggregator`, `defunct` → mode=exclude (fit=0)
+- `franchise` → deduct 30
+- `enterprise_brand` → deduct 15
+- `public_sector_affiliation` (settings-driven, 15 pts default) → deduct, visible, no suppression
+- `large_group` (quote-verified, settings-driven, 15 pts) → deduct
+
+**Solo policy** per segment: `off` / `cap` (cap at N points) / `exclude`
+
+**Fit bands:** floor 40, bands {low:40, medium:45, high:80} → bands: `below_floor`, `low`, `medium`, `high`, `excluded`.
+
+### Contactability Components (sum ≤ 100)
+
+| Component | Weight |
+|-----------|--------|
+| `reachableChannel` | 40 (phone 25, email personal 15, role 15) |
+| `workingSite` | 30 (HTTPS=30, HTTP=15, unrelated redirect=5) |
+| `contactPath` | 20 (contact page=12, social=8) |
+| `freshness` | 10 (current=10, 1yr=6, 2yr=3, older=0) |
+
+**Bands:** none=0, low=20, medium=40, high=70.
+
+### Confidence (settings-driven, default `enabled: false`)
+
+- **weights:** `evidenceShare: 60`, `verifiedTags: 25`, `pagesFetched: 15`
+- **targets:** `verifiedTags: 3`, `pagesFetched: 2`
+- **thresholds:** `high: 80`, `medium: 50`
+
+**Formula:**
+```
+unknownCreditPoints = sum of not_observable size/tenure sub-component points
+evidenceShare = clamp(1 - unknownCreditPoints / totalBeforeDeductions, 0, 1)
+verifiedTags = count(tag.verified && tag.strength === "strong")
+pagesFetched = prospect.enrichment.pagesFetched
+confidenceScore = round(
+  weights.evidenceShare * evidenceShare +
+  weights.verifiedTags * min(verifiedTags / targets.verifiedTags, 1) +
+  weights.pagesFetched * min(pagesFetched / targets.pagesFetched, 1)
+)
+label = score >= high ? "High" : score >= medium ? "Medium" : "Low"
+```
+`Not assessed` if `!hasUsableText` or `confidence.enabled === false`.
+
+---
+
+## Boundary & Geography
+
+- **Web:** Geocode → candidate → `boundaryFromGeocodeCandidate` → if polygon use it, else bbox → send with run creation.
+- **API:** If client sends polygon → store as-is, `boundaryCredits=0`. If bbox/no boundary + API key → `placeBoundary(placeId, { label })` via Boundaries API `part-of?id=placeId&boundaries=administrative&geometry=geometry_1000`.
+- **Boundaries API cost:** `ceil(features/20) + polygonCount` credits. Stored as `boundaryCredits` in plan.
+- **Scoring:** `geographyForPoint(lat, lon, boundary)` → `in` / `outside` / `unknown`. `outside` + `unknown` → 0 geography points.
+- **Discovery filter:** `partitionByBoundary` drops outside candidates, counts them, keeps unknown.
+
+---
+
+## Quote Diagnostics
+
+- `isValidQuote` (≥5 words OR ≥25 chars, not menu/link/heading label)
+- `quoteAppearsInText` (verbatim after NFKC normalization)
+- Per-tag `failureReason`: "No quote provided." / "Quote failed quality checks." / "Quote not found in page text."
+- Aggregate counters: `quoteChecks`, `quoteFailures`, `countChecks`, `countFailures` stored in run counts + Groq usage event.
+- Warning event `run_warning` if `quoteFailures / quoteChecks > 5%` (settings-driven).
+
+---
+
+## Auth & Security
+
+- **Cloudflare Access** JWT validation via remote JWKS (`{teamDomain}/cdn-cgi/access/certs`).
+- `requireActor` middleware on all `/api/*` except `/health`.
+- Dev bypass only when `AUTH_DEV_BYPASS=true` AND `ENVIRONMENT=development`.
+- Actor = `{ email, mode: "access" | "dev" }` stored in `c.get("actor")`.
+- Authenticated unknown `/api/*` → 404. Unauthenticated `/api/*` (except `/health`) → 401.
+
+---
+
+## Deployment & Config
+
+| Environment | Wrangler | Domain | D1 | Workers Paid |
+|-------------|----------|--------|-----|--------------|
+| Production  | `leads-kripa` (worker) | `leads.kripa.tech` | `leads-kripa` (D1) | Required for Full tier |
+| Staging/Local | `wrangler dev` | `localhost:8787` | Local D1 (`.wrangler/state`) | Free (demo ≤45 subreq) |
+
+**Secrets (never in repo):** `GEOAPIFY_API_KEY`, `GROQ_API_KEY`, `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD`, `AUTH_DEV_BYPASS`, `DEV_ACTOR_EMAIL`.
+
+**Settings** stored in D1 `settings` table (config_json + config_version). `ensureSettings` parses with Zod defaults. `config_version` incremented on each PUT.
+
+**Migrations** (`packages/db/migrations/`):
+- 0001 init schema
+- 0002 discovery provenance
+- 0003 do_not_contact
+- 0004 discovery cap
+- 0005 demo mode
+- 0006 demo preset
+- 0007 manufacturers_traders
+- 0008 public_sector_large_group
+
+---
+
+## Testing
+
+- `npm run typecheck` → `tsc --noEmit` across all workspaces
+- `npm test` → `vitest run` in `@kripa/api` (128 tests)
+- Test coverage: scoring, discovery, enrichment, extraction, review, export, settings-config, auth
+
+---
+
+## Run Lifecycle Events
+
+| Event | Payload Highlights |
+|-------|-------------------|
+| `geocode_search` | area, countryCode, candidates, creditsUsed |
+| `run_planned` | area, segmentIds, estimate, boundary{boundarySource,boundaryCredits,geocodeCredits,planningCredits} |
+| `run_discovered` | counts (raw, valid, outsideBoundary, enterpriseExcluded...), requests, outsideBoundaryNames |
+| `enrichment_completed` | prospectId, pagesFetched, usableText, tokens |
+| `prospect_scored` | prospectId, fitScore, fitBand, contactabilityScore, contactabilityBand, status, usage |
+| `groq_usage` | promptTokens, completionTokens, totalTokens, status |
+| `prospect_edited` | before/after contact fields, note |
+| `prospect_qualified` / `prospect_rejected` / `prospect_review_reset` | from, to, note |
+| `run_warning` | code: `quote_failure_rate`, quoteFailures, quoteChecks, rate |
+| `run_completed` / `run_failed` | final counts |
+
+---
+
+## Key Files Quick Reference
+
+```
+/home/raj/projects/kripa-leads/
+├── apps/
+│   ├── api/                    # Hono API + routes
+│   │   ├── src/routes/         # routes/runs.ts, routes/review.ts, routes/settings.ts, routes/meta.ts
+│   │   ├── src/auth.ts         # requireActor, verifyAccessJwt
+│   │   └── vitest.config.ts    # vitest 4 config
+│   ├── web/                    # React SPA (Vite + Tailwind)
+│   │   ├── src/App.tsx         # Main app, run list/detail, explain panel
+│   │   └── src/export.ts       # Excel export
+│   └── workflows/              # LeadRunWorkflow
+│       └── src/
+│           ├── index.ts        # Workflow orchestration
+│           ├── discovery.ts    # Geoapify search + boundary filter
+│           ├── enrichment.ts   # Page fetch + LLM extraction
+│           ├── scoring.ts      # scoreNextProspect, mergeCodeTags
+│           └── scoring/        # helpers
+├── packages/
+│   ├── shared/                 # All types + core logic
+│   │   ├── src/
+│   │   │   ├── boundary.ts     # Boundary schema, geography
+│   │   │   ├── discovery.ts    # GeoapifyClient, credit estimation
+│   │   │   ├── scoring/        # score.ts, narrative.ts, types.ts
+│   │   │   ├── extraction/     # quotes.ts, process.ts, types.ts
+│   │   │   ├── enrichment/     # enrich-prospect, html, code-facts
+│   │   │   ├── settings.ts     # All settings schemas + defaults
+│   │   │   ├── segment.ts      # Segment schema
+│   │   │   ├── run.ts          # Run, RunCounts, RunSchema
+│   │   │   ├── prospect.ts     # Prospect, Tag
+│   │   │   └── errors.ts       # Custom errors
+│   ├── db/                     # D1 queries + migrations
+│   │   ├── src/queries/        # runs.ts, prospects.ts, settings.ts, etc.
+│   │   └── migrations/         # 0001..0008
+│   └── db/
+└── scripts/
+    └── smoke-local.sh          # Local integration smoke test
+```
+
+---
+
+## Operational Notes
+
+- **Daily credit budget:** 3,000 Geoapify credits (settings.discovery.dailyCreditBudget). Enforced at run creation + discovery step.
+- **Demo tier cap:** ≤45 external subrequests per Workflow instance (Cloudflare Free limit). Hardcoded `externalSubrequestBudget` in `DemoConfig`.
+- **Full tier:** Requires Workers Paid plan. `settings.exports.enabled` must be `false` until Kripa sign-off.
+- **Export:** Excel workbook with provenance per field, attribution sheet, filtered by status (`qualified` + `scored` + `below_floor`).
+- **Audit:** `exports` table logs every export (actor, filters, row count). `deliveries` table tracks delivered company_keys for `includePreviouslyDelivered` toggle.
+
+---
+
+## Next Stages (Gated)
+
+| Stage | Prerequisite | Description |
+|-------|--------------|-------------|
+| Phase 6 (Full Run) | Workers Paid confirmed + Kripa sign-off + `settings.exports.enabled=false` | Full-tier Chennai run (all categories, maxResultsPerCategory 55→70) |
+| Phase 7 (Handover) | Demo complete | `docs/HANDOVER.md` with identifiers only (no secrets) |
+
+---
+
+*Generated from codebase state as of 2026-12-18. See `git log --oneline -20` for recent changes.*

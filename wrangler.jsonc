@@ -2,7 +2,7 @@
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "leads-kripa",
   "main": "apps/api/src/index.ts",
-  "compatibility_date": "2025-01-01",
+  "compatibility_date": "2026-12-18",
   "assets": {
     "directory": "apps/web/dist",
     "binding": "ASSETS",

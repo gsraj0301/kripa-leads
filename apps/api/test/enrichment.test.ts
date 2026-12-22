@@ -271,6 +271,7 @@ describe("HTML helpers", () => {
     expect(extractPhonesFromText("Call +91 98765 43210 today")).toEqual(["+919876543210"]);
     expect(extractPhonesFromText("Reference 9876543210 was generated")).toEqual([]);
     expect(extractCopyrightYear("© 2019 Acme. Updated 2025.")).toBe(2019);
+    expect(extractCopyrightYear("@2026 Signatures1", new Date("2026-06-01T00:00:00.000Z"))).toBe(2026);
     expect(isUsableText("  short  ", 10)).toBe(false);
     expect(isUsableText("this is definitely long enough", 10)).toBe(true);
   });
@@ -511,6 +512,42 @@ describe("code-facts", () => {
     expect(result.founded).toBeNull();
     expect(result.team).toBeNull();
     expect(result.offices).toBeNull();
+  });
+
+  it("derives tenure from an 'N+ years' claim", () => {
+    const { founded } = extractCodeFacts(
+      [{ url: "https://signatures.test/", text: "28+ Years of Creative Excellence." }],
+      now,
+    );
+    expect(founded).toEqual({
+      value: 1998,
+      quote: "28+ Years",
+      sourceUrl: "https://signatures.test/",
+    });
+  });
+
+  it("rejects warranty terms as tenure", () => {
+    const { founded } = extractCodeFacts(
+      [{ url: "https://acme.test/", text: "We offer over 5 years warranty on every machine." }],
+      now,
+    );
+    expect(founded).toBeNull();
+  });
+
+  it("extracts legal form, GSTIN, CIN and Udyam", () => {
+    const result = extractCodeFacts(
+      [
+        {
+          url: "https://acme.test/about",
+          text: "Acme Engineering PVT LTD. GSTIN: 33AABCS1429B1Z5. CIN: U12345TN2005PTC012345. UDYAM-TN-02-0001234.",
+        },
+      ],
+      now,
+    );
+    expect(result.legalForm?.value).toBe("Private Limited");
+    expect(result.gstin?.value).toBe("33AABCS1429B1Z5");
+    expect(result.cin?.value).toBe("U12345TN2005PTC012345");
+    expect(result.udyam?.value).toBe("UDYAM-TN-02-0001234");
   });
 });
 

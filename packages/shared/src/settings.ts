@@ -39,6 +39,7 @@ export const DiscoveryConfigSchema = z.object({
   maxResultsPerCategory: z.number().int().min(1).max(500).default(120),
   minIntervalMs: z.number().int().min(0).max(5_000).default(300),
   dailyCreditBudget: z.number().int().positive().default(3_000),
+  boundaryCreditReserve: z.number().int().min(0).max(50).default(12),
   defaultCountryCode: z
     .string()
     .regex(/^[a-z]{2}$/, "Use a lowercase ISO country code")
@@ -53,6 +54,7 @@ export const DISCOVERY_DEFAULTS: DiscoveryConfig = {
   maxResultsPerCategory: 120,
   minIntervalMs: 300,
   dailyCreditBudget: 3_000,
+  boundaryCreditReserve: 12,
   defaultCountryCode: "in",
   enterpriseFilter: ENTERPRISE_FILTER_DEFAULTS,
 };
@@ -167,13 +169,13 @@ export type DemoConfig = z.infer<typeof DemoConfigSchema>;
 
 export const DEMO_DEFAULTS: DemoConfig = {
   enabled: true,
-  maxCategories: 1,
-  maxPlaceDetails: 4,
-  maxWebsites: 3,
-  maxExtractions: 3,
-  maxPagesPerProspect: 1,
+  maxCategories: 2,
+  maxPlaceDetails: 5,
+  maxWebsites: 5,
+  maxExtractions: 4,
+  maxPagesPerProspect: 2,
   maxRedirects: 1,
-  externalSubrequestBudget: 40,
+  externalSubrequestBudget: 45,
 };
 
 export const ScoreThresholdsSchema = z.object({
@@ -199,6 +201,63 @@ export const ScoringBandsSchema = z
     }
   });
 
+export const PublicSectorSchema = z.object({
+  excludedSuffixes: z.array(z.string().min(1)).default(["gov.in", "nic.in", "gov"]),
+  flagSuffixes: z.array(z.string().min(1)).default(["ac.in", "edu.in"]),
+  flagNameKeywords: z.array(z.string().min(1)).default(["Railways", "Ministry", "Municipal Corporation", "Government of"]),
+  flagPoints: z.number().int().min(0).default(15),
+});
+
+export type PublicSector = z.infer<typeof PublicSectorSchema>;
+
+export const LargeGroupSchema = z.object({
+  tagId: z.string().min(1).default("large_group"),
+  points: z.number().int().min(0).default(15),
+});
+
+export type LargeGroup = z.infer<typeof LargeGroupSchema>;
+
+export const ConfidenceWeightsSchema = z.object({
+  evidenceShare: z.number().int().min(0).max(100).default(60),
+  verifiedTags: z.number().int().min(0).max(100).default(25),
+  pagesFetched: z.number().int().min(0).max(100).default(15),
+});
+
+export type ConfidenceWeights = z.infer<typeof ConfidenceWeightsSchema>;
+
+export const ConfidenceTargetsSchema = z.object({
+  verifiedTags: z.number().int().min(1).max(10).default(3),
+  pagesFetched: z.number().int().min(1).max(10).default(2),
+});
+
+export type ConfidenceTargets = z.infer<typeof ConfidenceTargetsSchema>;
+
+export const ConfidenceThresholdsSchema = z.object({
+  high: z.number().int().min(0).max(100).default(80),
+  medium: z.number().int().min(0).max(100).default(50),
+});
+
+export type ConfidenceThresholds = z.infer<typeof ConfidenceThresholdsSchema>;
+
+export const ConfidenceConfigSchema = z.object({
+  enabled: z.boolean().default(false),
+  weights: ConfidenceWeightsSchema.default({
+    evidenceShare: 60,
+    verifiedTags: 25,
+    pagesFetched: 15,
+  }),
+  targets: ConfidenceTargetsSchema.default({
+    verifiedTags: 3,
+    pagesFetched: 2,
+  }),
+  thresholds: ConfidenceThresholdsSchema.default({
+    high: 80,
+    medium: 50,
+  }),
+});
+
+export type ConfidenceConfig = z.infer<typeof ConfidenceConfigSchema>;
+
 export const ScoringConfigSchema = z.object({
   bands: ScoringBandsSchema.default({
     fit: { low: 40, medium: 60, high: 80 },
@@ -222,6 +281,19 @@ export const ScoringConfigSchema = z.object({
       "accounts",
       "team",
     ]),
+  publicSector: PublicSectorSchema.default({
+    excludedSuffixes: ["gov.in", "nic.in", "gov"],
+    flagSuffixes: ["ac.in", "edu.in"],
+    flagNameKeywords: ["Railways", "Ministry", "Municipal Corporation", "Government of"],
+    flagPoints: 15,
+  }),
+  largeGroup: LargeGroupSchema.default({ tagId: "large_group", points: 15 }),
+  confidence: ConfidenceConfigSchema.default({
+    enabled: false,
+    weights: { evidenceShare: 60, verifiedTags: 25, pagesFetched: 15 },
+    targets: { verifiedTags: 3, pagesFetched: 2 },
+    thresholds: { high: 80, medium: 50 },
+  }),
 });
 
 export type ScoringConfig = z.infer<typeof ScoringConfigSchema>;
@@ -324,6 +396,19 @@ export const SCORING_DEFAULTS: ScoringConfig = {
     "accounts",
     "team",
   ],
+  publicSector: {
+    excludedSuffixes: ["gov.in", "nic.in", "gov"],
+    flagSuffixes: ["ac.in", "edu.in"],
+    flagNameKeywords: ["Railways", "Ministry", "Municipal Corporation", "Government of"],
+    flagPoints: 15,
+  },
+  largeGroup: { tagId: "large_group", points: 15 },
+  confidence: {
+    enabled: false,
+    weights: { evidenceShare: 60, verifiedTags: 25, pagesFetched: 15 },
+    targets: { verifiedTags: 3, pagesFetched: 2 },
+    thresholds: { high: 80, medium: 50 },
+  },
 };
 
 export const NegativeFlagSchema = z
@@ -729,10 +814,10 @@ export const DEFAULT_SETTINGS_CONFIG: SettingsConfig = {
     },
     {
       id: "manufacturer_distributor",
-      label: "Manufacturer or distributor",
-      buyer: "Manufacturers and distributors, pending Kripa confirmation",
-      enabled: false,
-      categories: ["production.factory", "commercial.trade", "office.company"],
+      label: "Manufacturers & traders",
+      buyer: "Manufacturers and traders, pending Kripa confirmation",
+      enabled: true,
+      categories: ["production.factory", "commercial.trade"],
       tags: ["manufacturing", "distribution", "export_mention", "gst_registered"],
       tagDefinitions: {
         manufacturing:

@@ -94,12 +94,12 @@ function failedOutcome(website: string, error: unknown): EnrichmentOutcome {
   };
 }
 
-function enrichmentDeps() {
-  const fetchImpl = ((input: RequestInfo | URL, init?: RequestInit) =>
-    fetch(input, init)) as typeof fetch;
+function enrichmentDeps(fetchImpl?: typeof fetch) {
+  const resolvedFetch = fetchImpl ?? ((input: RequestInfo | URL, init?: RequestInit) =>
+    fetch(input, init));
   return {
-    fetchImpl,
-    resolveHost: createDohResolver(fetchImpl),
+    fetchImpl: resolvedFetch,
+    resolveHost: createDohResolver(resolvedFetch),
     extract: (html: string, url: string) => extractPageWithHtmlRewriter(html, url),
     now: () => new Date(),
   };
@@ -110,11 +110,12 @@ export async function enrichBatch(
   runId: string,
   config: EnrichmentConfig,
   limit = 20,
+  fetchImpl?: typeof fetch,
 ): Promise<EnrichmentBatchResult> {
   const prospects = await listProspectsForEnrichment(env.DB, runId, limit);
   if (prospects.length === 0) return { processed: 0, done: true };
 
-  const deps = enrichmentDeps();
+  const deps = enrichmentDeps(fetchImpl);
   const outcomes = await mapLimit<Prospect, EnrichmentOutcome>(
     prospects,
     config.maxConcurrency,

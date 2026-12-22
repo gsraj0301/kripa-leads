@@ -4,6 +4,7 @@ import {
   EXTRACTION_DEFAULTS,
   GroqQuotaError,
   buildExtractionSchema,
+  classifyPageKind,
   createGroqProvider,
   extractProspect,
   normalizeExtractionJson,
@@ -32,6 +33,20 @@ function provider(payload: unknown): ExtractionProvider {
     },
   };
 }
+
+describe("page classification", () => {
+  it("treats non-root home pages as home", () => {
+    expect(classifyPageKind("https://sites.google.com/view/acme/home")).toBe("home");
+    expect(classifyPageKind("https://acme.test/en/home/")).toBe("home");
+    expect(classifyPageKind("https://acme.test/index.php")).toBe("home");
+    expect(classifyPageKind("https://acme.test/")).toBe("home");
+  });
+
+  it("does not treat product or article pages as home", () => {
+    expect(classifyPageKind("https://acme.test/products/widget")).not.toBe("home");
+    expect(classifyPageKind("https://acme.test/home-appliances")).not.toBe("home");
+  });
+});
 
 describe("quote verification", () => {
   it("normalizes case, unicode, and whitespace", () => {
@@ -170,6 +185,29 @@ describe("extractProspect", () => {
     expect(outcome.tags.gst_registered!.present).toBe(false);
     expect(outcome.quoteFailures).toBe(1);
     expect(outcome.quoteChecks).toBe(1);
+  });
+
+  it("attributes a verified quote to the page it came from", async () => {
+    const homeText = "Acme is a company based in Chennai.";
+    const aboutText = "Our team of 40 employees serves clients across three offices.";
+    const outcome = await extractProspect({
+      text: `${homeText}\n${aboutText}`,
+      pages: [
+        { url: "https://acme.test/", text: homeText },
+        { url: "https://acme.test/about", text: aboutText },
+      ],
+      segment,
+      rubric,
+      sourceUrl: "https://acme.test/",
+      provider: provider({
+        tags: { hiring_team: { p: true, q: "Our team of 40 employees" } },
+      }),
+    });
+    expect(outcome.tags.hiring_team).toMatchObject({
+      present: true,
+      verified: true,
+      sourceUrl: "https://acme.test/about",
+    });
   });
 });
 

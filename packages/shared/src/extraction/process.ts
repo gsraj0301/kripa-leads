@@ -3,6 +3,7 @@ import { buildExtractionSchema } from "./prompt";
 import { parseExtractionPayload } from "./parse";
 import type {
   CountEvidence,
+  ExtractionPage,
   ParsedCount,
   ParsedTagValue,
   ExtractProspectInput,
@@ -10,11 +11,29 @@ import type {
 } from "./types";
 import { countAppearsInQuote, isValidQuote, quoteAppearsInText } from "./quotes";
 
+/**
+ * Resolves which fetched page a verified quote actually came from. The model sees
+ * a merged, budgeted text, so attribution is recovered by matching the quote back
+ * against each page. Falls back to the homepage URL when no page matches.
+ */
+function pageForQuote(
+  quote: string | null,
+  pages: ExtractionPage[] | undefined,
+  fallback: string | null,
+): string | null {
+  if (!quote || !pages || pages.length === 0) return fallback;
+  for (const page of pages) {
+    if (page.text && quoteAppearsInText(quote, page.text)) return page.url;
+  }
+  return fallback;
+}
+
 function buildTag(
   id: string,
   raw: ParsedTagValue | undefined,
   text: string,
-  sourceUrl: string | null,
+  pages: ExtractionPage[] | undefined,
+  fallbackUrl: string | null,
   points: number,
 ): { tag: Tag; checked: boolean; failed: boolean } {
   const claimed = raw?.present === true;
@@ -26,6 +45,7 @@ function buildTag(
     quoteVerified = appearsInText && meetsQuality;
   }
   const present = claimed && quoteVerified;
+  const sourceUrl = pageForQuote(present ? quote : null, pages, fallbackUrl);
   return {
     tag: {
       id,
@@ -44,13 +64,20 @@ function buildTag(
 function verifyCount(
   raw: ParsedCount | null,
   text: string,
+  pages: ExtractionPage[] | undefined,
+  fallbackUrl: string | null,
 ): { evidence: CountEvidence | null; checked: boolean; failed: boolean } {
   if (!raw) return { evidence: null, checked: false, failed: false };
   const quotePresent = raw.quote !== null && quoteAppearsInText(raw.quote, text);
   const numberPresent = quotePresent && countAppearsInQuote(raw.value, raw.quote ?? "");
   const verified = quotePresent && numberPresent;
   return {
-    evidence: { value: raw.value, quote: raw.quote, verified },
+    evidence: {
+      value: raw.value,
+      quote: raw.quote,
+      verified,
+      sourceUrl: verified ? pageForQuote(raw.quote, pages, fallbackUrl) ?? undefined : undefined,
+    },
     checked: true,
     failed: !verified,
   };
@@ -68,12 +95,14 @@ export async function extractProspect(input: ExtractProspectInput): Promise<Extr
   let quoteChecks = 0;
   let quoteFailures = 0;
   const tags: Record<string, Tag> = {};
+  const pages = input.pages;
 
   for (const id of input.segment.tags) {
     const result = buildTag(
       id,
       parsed.tags[id],
       input.text,
+      pages,
       input.sourceUrl,
       input.rubric.serviceFitTagPoints[id] ?? 0,
     );
@@ -84,7 +113,7 @@ export async function extractProspect(input: ExtractProspectInput): Promise<Extr
 
   const flagIds = [...input.rubric.negativeFlags.map((flag) => flag.id), "solo"];
   for (const id of flagIds) {
-    const result = buildTag(id, parsed.flags[id], input.text, input.sourceUrl, 0);
+    const result = buildTag(id, parsed.flags[id], input.text, pages, input.sourceUrl, 0);
     tags[id] = result.tag;
     if (result.checked) quoteChecks += 1;
     if (result.failed) quoteFailures += 1;
@@ -98,7 +127,7 @@ export async function extractProspect(input: ExtractProspectInput): Promise<Extr
   let countChecks = 0;
   let countFailures = 0;
   for (const key of ["team", "offices", "founded"] as const) {
-    const result = verifyCount(parsed.counts[key], input.text);
+    const result = verifyCount(parsed.counts[key], input.text, pages, input.sourceUrl);
     countEvidence[key] = result.evidence;
     if (result.checked) {
       quoteChecks += 1;

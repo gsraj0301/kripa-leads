@@ -76,7 +76,7 @@ curl -sf "${BASE}/api/segments" | node -e '
 let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{
   const j=JSON.parse(s);
   const ids=j.segments.map(x=>x.id);
-  if(ids.join(",")!=="msme") throw new Error("expected only msme, got "+ids.join(","));
+  if(ids.join(",")!=="msme,manufacturer_distributor") throw new Error("expected msme and manufacturers & traders, got "+ids.join(","));
   console.log("enabled segments:", ids.join(","));
 });'
 

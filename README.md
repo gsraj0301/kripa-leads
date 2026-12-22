@@ -52,7 +52,7 @@ spikes/          Coverage diagnostics (not production code)
 
 - `msme` — Indian MSMEs, funded startups, proprietors.
 - `ca_firm` — parked (no usable data at scale).
-- `manufacturer_distributor` — disabled template.
+- `manufacturer_distributor` — manufacturers and traders; both categories searched and interleaved in demo runs.
 
 ## Verification
 

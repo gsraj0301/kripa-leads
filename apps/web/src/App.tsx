@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
+  boundaryFromGeocodeCandidate,
   estimateDiscoveryCredits,
   estimateExtractionRun,
+  prioritizeDiscoveryCategories,
   type Event as ReviewEvent,
   type GeocodeCandidate,
   type MeResponse,
@@ -15,7 +17,7 @@ import {
   type Verdict,
 } from "@kripa/shared";
 import { EXPORTABLE_STATUSES as EXPORTABLE_STATUS_LIST } from "@kripa/shared";
-import { buildExportWorkbook, downloadWorkbook, exportFilename } from "./export";
+import { buildExportWorkbook, buildProspectsRows, downloadWorkbook, exportFilename } from "./export";
 
 type LoadState =
   | { status: "loading" }
@@ -157,6 +159,7 @@ function ExplainPanel({ prospect, settings }: { prospect: Prospect; settings: Se
         : "not_scored"),
       needsManualContactResearch: prospect.needsManualContactResearch,
       scoreExplain: prospect.scoreExplain as unknown as ScoreExplanation,
+      confidence: null,
     },
     segment,
     settings.scoring,
@@ -188,7 +191,7 @@ function ExplainPanel({ prospect, settings }: { prospect: Prospect; settings: Se
                   <span className="font-medium text-[color:var(--text)]">{item.label}</span>: {item.benefit}
                   {item.quote && (
                     <span className="ml-2 text-[color:var(--text-dim)]">
-                      — “{item.quote}”{item.sourceUrl && ` (source: {item.sourceUrl})`}
+                      — “{item.quote}”{item.sourceUrl && ` (source: ${item.sourceUrl})`}
                     </span>
                   )}
                 </li>
@@ -255,6 +258,7 @@ export function App() {
   const [runs, setRuns] = useState<Run[]>([]);
   const [area, setArea] = useState("");
   const [countryCode, setCountryCode] = useState("in");
+  const [geocodeCredits, setGeocodeCredits] = useState(0);
   const [candidates, setCandidates] = useState<GeocodeCandidate[]>([]);
   const [selectedPlaceId, setSelectedPlaceId] = useState("");
   const [segmentIds, setSegmentIds] = useState<string[]>([]);
@@ -271,6 +275,10 @@ export function App() {
   const [editDraft, setEditDraft] = useState(EMPTY_EDIT_DRAFT);
   const [eventsByRun, setEventsByRun] = useState<Record<string, ReviewEvent[]>>({});
   const [historyProspectId, setHistoryProspectId] = useState<string | null>(null);
+  const [preview, setPreview] = useState<{
+    run: Run;
+    rows: ReturnType<typeof buildProspectsRows>;
+  } | null>(null);
 
   const refreshRuns = useCallback(async () => {
     const response = await fetch("/api/runs");
@@ -340,21 +348,30 @@ export function App() {
   }, [hasActiveRun, refreshRuns]);
 
   const enabledSegments = state.status === "ready" ? state.settings.segments.filter((s) => s.enabled) : [];
+  const demo = state.status === "ready" ? state.settings.demo : undefined;
+  const demoActive = Boolean(demo?.enabled && runMode === "demo");
   const selectedSegments = enabledSegments.filter((segment) => segmentIds.includes(segment.id));
-  const categories = [...new Set(selectedSegments.flatMap((segment) => segment.categories))];
+  const categories = demoActive
+    ? prioritizeDiscoveryCategories(selectedSegments, demo!.maxCategories)
+    : [...new Set(selectedSegments.flatMap((segment) => segment.categories))];
+  const perCategoryResults = demoActive
+    ? demo!.maxPlaceDetails
+    : state.status === "ready"
+      ? state.settings.discovery.maxResultsPerCategory
+      : 0;
+  const selectedCandidate = candidates.find((candidate) => candidate.placeId === selectedPlaceId);
+  const selectedBoundary = selectedCandidate ? boundaryFromGeocodeCandidate(selectedCandidate) : null;
+  const boundaryReserve = state.status === "ready" && selectedBoundary?.kind !== "polygon" ? state.settings.discovery.boundaryCreditReserve : 0;
   const estimate =
     state.status === "ready"
-      ? estimateDiscoveryCredits(
-          categories.length,
-          state.settings.discovery.maxResultsPerCategory,
-        )
+      ? estimateDiscoveryCredits(categories.length, perCategoryResults, boundaryReserve)
       : null;
 
   const extractionEstimate =
     state.status === "ready"
       ? estimateExtractionRun({
           categories: categories.length,
-          maxResultsPerCategory: state.settings.discovery.maxResultsPerCategory,
+          maxResultsPerCategory: perCategoryResults,
           runTokenBudget: state.settings.extraction.runTokenBudget,
           estimatedTokensPerProspect: state.settings.extraction.estimatedTokensPerProspect,
           minIntervalMs: state.settings.extraction.minIntervalMs,
@@ -377,8 +394,6 @@ export function App() {
     sCities = py.observedCities === 1 ? "" : "s";
   }
 
-  const selectedCandidate = candidates.find((candidate) => candidate.placeId === selectedPlaceId);
-
   const geocode = async () => {
     setMessage(null);
     setBusy(true);
@@ -395,6 +410,7 @@ export function App() {
       };
       setCandidates(body.candidates);
       setSelectedPlaceId(body.candidates[0]?.placeId ?? "");
+      setGeocodeCredits(typeof body.creditsUsed === "number" ? body.creditsUsed : 0);
       if (body.candidates.length === 0) setMessage("No matching area found. Try a wider name.");
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Geocoding failed.");
@@ -418,6 +434,8 @@ export function App() {
           segmentIds,
           includePreviouslyDelivered: includeDelivered,
           mode: runMode,
+          boundary: boundaryFromGeocodeCandidate(selectedCandidate),
+          geocodeCredits,
         }),
       });
       if (!response.ok) throw new Error(await readError(response));
@@ -650,6 +668,33 @@ export function App() {
     }
   };
 
+  const handlePreview = async (runId: string) => {
+    if (state.status !== "ready") return;
+    const run = runs.find((r) => r.id === runId);
+    if (!run) return;
+    setBusy(true);
+    setMessage(null);
+    try {
+      const response = await fetch(`/api/runs/${runId}/prospects`);
+      if (!response.ok) throw new Error(await readError(response));
+      const body = (await response.json()) as { prospects: Prospect[] };
+      const exportable = body.prospects.filter((prospect) =>
+        EXPORTABLE_STATUSES.has(prospect.status as ExportableStatus),
+      );
+      if (exportable.length === 0) {
+        setMessage(
+          "No exportable prospects to preview (unscored, below-floor, and rejected prospects are excluded).",
+        );
+        return;
+      }
+      setPreview({ run, rows: buildProspectsRows(exportable, state.settings) });
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Preview failed.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const toggleSegment = (id: string) => {
     setSegmentIds((current) =>
       current.includes(id) ? current.filter((value) => value !== id) : [...current, id],
@@ -658,6 +703,74 @@ export function App() {
 
   return (
     <div className="min-h-screen">
+      {preview && (
+        <div
+          className="fixed inset-0 z-50 flex items-start justify-center overflow-auto bg-[color:var(--brand-dark)]/60 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Export preview"
+        >
+          <div className="my-8 w-full max-w-6xl rounded-m border border-[color:var(--rule)] bg-[var(--surface)] shadow-lg">
+            <div className="flex items-center justify-between gap-3 border-b border-[color:var(--rule)] px-4 py-3">
+              <div>
+                <div className="font-semibold text-[color:var(--text)]">Export preview</div>
+                <div className="text-xs text-[color:var(--text-dim)]">
+                  {preview.run.areaText} · {preview.rows.length} prospect(s) · preview only
+                </div>
+              </div>
+              <button type="button" className="btn btn-ghost btn-sm" onClick={() => setPreview(null)}>
+                Close
+              </button>
+            </div>
+            <div className="max-h-[70vh] overflow-auto">
+              <table className="w-full border-collapse text-sm">
+                <thead className="sticky top-0 bg-[var(--surface-2)] text-left text-xs text-[color:var(--text-dim)]">
+                  <tr>
+                    <th className="px-3 py-2">Rank</th>
+                    <th className="px-3 py-2">Name</th>
+                    <th className="px-3 py-2">Fit</th>
+                    <th className="px-3 py-2">Contact</th>
+                    <th className="px-3 py-2">Status</th>
+                    <th className="px-3 py-2">Why reach out</th>
+                    <th className="px-3 py-2">Evidence</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {preview.rows.map((row) => (
+                    <tr key={row.rank} className="border-t border-[color:var(--rule)] align-top">
+                      <td className="px-3 py-2 tabular-nums">{row.rank}</td>
+                      <td className="px-3 py-2">
+                        <div className="font-medium text-[color:var(--text)]">{row.name}</div>
+                        <div className="text-xs text-[color:var(--text-dim)]">
+                          {row.city ?? row.address ?? ""}
+                        </div>
+                      </td>
+                      <td className="px-3 py-2 tabular-nums">
+                        {row.fitScore ?? "—"}{" "}
+                        <span className="text-xs text-[color:var(--text-dim)]">{row.fitBand ?? ""}</span>
+                      </td>
+                      <td className="px-3 py-2 tabular-nums">
+                        {row.contactabilityScore ?? "—"}{" "}
+                        <span className="text-xs text-[color:var(--text-dim)]">
+                          {row.contactabilityBand ?? ""}
+                        </span>
+                      </td>
+                      <td className="px-3 py-2">{row.status}</td>
+                      <td className="max-w-xs px-3 py-2 text-[color:var(--text)]">{row.whyReachOut}</td>
+                      <td className="max-w-sm px-3 py-2 text-xs text-[color:var(--text-dim)]">
+                        {row.verifiedTags}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <div className="border-t border-[color:var(--rule)] px-4 py-3 text-xs text-[color:var(--text-dim)]">
+              Preview only. Nothing is marked delivered, exported, or written to the audit log.
+            </div>
+          </div>
+        </div>
+      )}
       <nav className="navbar">
         <div className="navbar-inner">
           <a href="/" className="navbar-brand">
@@ -868,8 +981,8 @@ export function App() {
                 {estimate && extractionEstimate && (
                   <p className="text-sm text-[color:var(--text-dim)]">
                     Up to <span className="font-semibold">{estimate.total}</span> credits for{" "}
-                    {categories.length} categories, {state.settings.discovery.maxResultsPerCategory}{" "}
-                    results each. Model calls are capped at ~{extractionEstimate.tokens.toLocaleString()}{" "}
+                    {categories.length} categories,{" "}
+                    {demoActive ? `${perCategoryResults} place details total` : `${perCategoryResults} results each`}. Model calls are capped at ~{extractionEstimate.tokens.toLocaleString()}{" "}
                     tokens (~{extractionEstimate.calls} calls, ~{extractionEstimate.minutes} min at a{" "}
                     {Math.max(1, state.settings.extraction.minIntervalMs / 1000)}s interval), plus enrichment.{" "}
                     The run aborts before exceeding the daily budget.
@@ -953,11 +1066,21 @@ export function App() {
                             </button>
                           )}
                           {run.status !== "planned" && hasReviewableProspects(run) && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => void handlePreview(run.id)}
+                                disabled={busy}
+                                className="btn btn-ghost btn-sm"
+                                title="Preview the export rows without recording a delivery"
+                              >
+                                Preview
+                              </button>
                               <button
                                 type="button"
                                 onClick={() => void handleExport(run.id)}
                                 disabled={busy || !state.settings.exports.enabled}
-                              className="btn btn-brand btn-sm"
+                                className="btn btn-brand btn-sm"
                                 title={
                                   !state.settings.exports.enabled
                                     ? "Exports disabled pending Kripa sign-off"
@@ -966,7 +1089,8 @@ export function App() {
                               >
                                 Export to Excel
                               </button>
-                            )}
+                            </>
+                          )}
                         </div>
                       </div>
                       <div className="mt-3 rounded-s border border-[color:var(--rule)] bg-[var(--surface-2)] p-3 text-xs">

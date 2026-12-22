@@ -245,6 +245,30 @@ export async function markNotScoredProspects(
   return result.meta.changes ?? 0;
 }
 
+export interface UnscorableProspect {
+  id: string;
+  facts: Record<string, unknown>;
+}
+
+export async function listUnscorableProspects(
+  db: D1Database,
+  runId: string,
+): Promise<UnscorableProspect[]> {
+  const rows = await db
+    .prepare(
+      `SELECT id, facts_json FROM prospects
+        WHERE run_id = ? AND status IN ('enriched', 'valid')
+          AND COALESCE(json_extract(enrichment_json, '$.usable'), 0) != 1
+        ORDER BY created_at ASC`,
+    )
+    .bind(runId)
+    .all<{ id: string; facts_json: string }>();
+  return rows.results.map((row) => ({
+    id: row.id,
+    facts: parseJson<Record<string, unknown>>(row.facts_json, {}),
+  }));
+}
+
 export async function markProspectNotScored(
   db: D1Database,
   id: string,
@@ -259,7 +283,7 @@ export async function markProspectNotScored(
               contactability_score = NULL, contactability_band = NULL,
               needs_manual_contact_research = 1, score_explain_json = ?,
               updated_at = ?
-        WHERE id = ? AND status = 'enriched'`,
+        WHERE id = ? AND status IN ('enriched', 'valid')`,
     )
     .bind(explain, nowIso(), id)
     .run();

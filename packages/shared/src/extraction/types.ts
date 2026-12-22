@@ -73,8 +73,14 @@ export interface ExtractionOutcome {
   providerRequestId: string | null;
 }
 
+export interface ExtractionPage {
+  url: string;
+  text: string;
+}
+
 export interface ExtractProspectInput {
   text: string;
+  pages?: ExtractionPage[];
   segment: Segment;
   rubric: Rubric;
   sourceUrl: string | null;

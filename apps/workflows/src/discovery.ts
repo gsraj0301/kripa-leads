@@ -5,8 +5,14 @@ import {
   candidateFromProperties,
   companyKeyOf,
   dedupeCandidates,
+  geographyForPoint,
   isEnterpriseCandidate,
   isValidCandidate,
+  interleaveByCategory,
+  prioritizeDiscoveryCategories,
+  BoundarySchema,
+  partitionByBoundary,
+  type Boundary,
   type DiscoveryCandidate,
   type RunCounts,
   type Segment,
@@ -109,7 +115,10 @@ export async function discoverRun(
       if (!categoryToSegment.has(category)) categoryToSegment.set(category, segment.id);
     }
   }
-  const categories = [...categoryToSegment.keys()].slice(0, options.maxCategories ?? Infinity);
+  const categories = prioritizeDiscoveryCategories(
+    segments,
+    options.maxCategories ?? Number.POSITIVE_INFINITY,
+  );
 
   const now = options.now ?? (() => new Date());
   const today = now().toISOString().slice(0, 10);
@@ -149,7 +158,7 @@ export async function discoverRun(
 
   const candidates: DiscoveryCandidate[] = [];
   let detailsFetched = 0;
-  for (const { properties, category } of places.values()) {
+  for (const { properties, category } of interleaveByCategory(places.values(), categories)) {
     if (options.maxPlaceDetails !== undefined && detailsFetched >= options.maxPlaceDetails) {
       break;
     }
@@ -186,12 +195,18 @@ export async function discoverRun(
   const droppedSuppressed = deduped.candidates.filter((candidate) =>
     suppressed.has(companyKeyOf(candidate)),
   ).length;
+  const plan = run.plan as { boundary?: unknown; planningCredits?: number } | null;
+  const boundaryResult = BoundarySchema.safeParse(plan?.boundary);
+  const boundary = boundaryResult.success ? boundaryResult.data : null;
+  const { inside: insideBoundary, outside: outsideBoundaryCandidates } = partitionByBoundary(kept, boundary);
+  const outsideBoundary = outsideBoundaryCandidates.length;
+  const planningCredits = typeof plan?.planningCredits === "number" ? Math.max(0, Math.trunc(plan.planningCredits)) : 0;
   const enterpriseFilter = settings.discovery.enterpriseFilter;
-  const enterpriseExcludedCandidates = kept.filter((candidate) =>
+  const enterpriseExcludedCandidates = insideBoundary.filter((candidate) =>
     isEnterpriseCandidate(candidate, enterpriseFilter),
   );
   const enterpriseExcluded = enterpriseExcludedCandidates.length;
-  const filtered = kept.filter((candidate) => !isEnterpriseCandidate(candidate, enterpriseFilter));
+  const filtered = insideBoundary.filter((candidate) => !isEnterpriseCandidate(candidate, enterpriseFilter));
   const retrievedAt = now().toISOString();
 
   const inserts: ProspectInsert[] = [];
@@ -252,7 +267,7 @@ export async function discoverRun(
     qualified: 0,
     rejected: 0,
     exported: 0,
-    creditsUsed: client.creditsUsed,
+    creditsUsed: client.creditsUsed + planningCredits,
     tokensUsed: 0,
     tokensIn: 0,
     tokensOut: 0,
@@ -265,6 +280,7 @@ export async function discoverRun(
     enrichmentFailureReasons: {},
     droppedDelivered,
     droppedSuppressed,
+    outsideBoundary,
     invalid,
     duplicatePlaceIds: deduped.duplicatePlaceIds,
     duplicateCompanyKeys: deduped.duplicateCompanyKeys,
@@ -278,6 +294,10 @@ export async function discoverRun(
       ...counts,
       requests: client.requests,
       categories,
+      outsideBoundaryNames: outsideBoundaryCandidates
+        .map((candidate) => candidate.name)
+        .filter((name): name is string => Boolean(name))
+        .slice(0, 50),
       enterpriseExcludedNames: enterpriseExcludedCandidates
         .map((candidate) => candidate.name)
         .filter((name): name is string => Boolean(name))

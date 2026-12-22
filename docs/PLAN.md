@@ -1,7 +1,7 @@
 # PLAN — Kripa Lead Discovery and Qualification
 
-Status: M4 extraction and scoring deployed. M5 review implemented locally. M6 export implemented locally, gated behind `settings.exports.enabled` (default off, pending Kripa sign-off).
-Last updated: 2026-11-27.
+Status: M1-M7 deployed at `leads.kripa.tech` (Worker version `fd566e70-80af-48b5-ab46-b3b1cced83b9`). Migrations `0001`–`0007` applied remotely. Exports remain gated behind `settings.exports.enabled` (default off, pending Kripa sign-off).
+Last updated: 2026-12-12.
 
 ## 1. Objective
 
@@ -20,7 +20,7 @@ No outreach is sent. No lead is auto-qualified. No prospect is contacted by the 
 
 | Topic | Decision |
 |---|---|
-| Hosting | Cloudflare, Workers Paid. Single Worker serving API, Workflows, and static assets. |
+| Hosting | Cloudflare Workers; single Worker serving API, Workflows, and static assets. Demo tier runs on Free (50 external subrequests per Workflow instance); Full tier requires Workers Paid (10,000/instance). See section 16. |
 | Discovery | Geoapify Places + Place Details + Geocoding. Free plan. No Google Places. |
 | Frontend | React + TypeScript + Vite + Tailwind. Normal browser app, not a PWA. |
 | Auth | Cloudflare Access, One-time PIN (no external IdP). JWT validated with `jose`. |
@@ -31,7 +31,7 @@ No outreach is sent. No lead is auto-qualified. No prospect is contacted by the 
 | Delivered | Included in an export. Excluded forever unless the per-run toggle is on. |
 | Validity | Name plus at least one contact channel. Enrichment = website fetched successfully. |
 | Qualification | Human approval only. |
-| M0 city | Chennai. |
+| M0 city | Chennai (coverage spike only). Runtime works for any India area the operator enters; no area-specific logic. |
 
 ## 3. Architecture
 
@@ -83,12 +83,12 @@ Six tables. All configuration lives in `settings`; nothing scoring-related is ha
 ## 5. Pipeline
 
 1. **Plan.** Operator enters area and segment(s). Client calls Geocoding, shows candidates if confidence is low, stores `resolved_place_id`. Plan shows estimated provider credits, Groq tokens, and minutes. Human approves; snapshot is frozen.
-2. **Discovery.** For each segment category: Places query with `filter=place:<resolved_place_id>`, `limit=500` (paged). Dedupe by `place_id`, then by `company_key` (normalized domain, else E.164 phone, else name+city). Drop `deliveries` unless the toggle is on. Store `raw` with provenance.
+2. **Discovery.** For each segment category: Places query with `filter=place:<resolved_place_id>`, `limit=500` (paged). Dedupe by `place_id`, then by `company_key` (normalized domain, else E.164 phone, else name+city). Drop `deliveries` unless the toggle is on. Also drop companies on the `do_not_contact` suppression list. Store `raw` with provenance.
 3. **Validation.** Require name plus at least one of phone, website, email. Assign `valid`; write counts. No silent drops.
 4. **Enrichment.** Fetch up to 3 same-registrable-domain pages. SSRF guard: manual redirects, DoH A/AAAA checks, block private and link-local ranges. Extract facts with HTMLRewriter: HTTP status, HTTPS, final URL, emails, phones, contact form, social links, copyright year. Respect `robots.txt` via `caches.default`. Per-page timeout 10s, per-prospect budget 60s. Failure degrades to `enriched` with partial facts.
 5. **Extraction.** Groq reads 3,000 chars of usable text and returns tags with verbatim quotes. Quote verification runs in code; failed quotes force the tag false.
 6. **Scoring.** `scoreProspect(tags, facts, config)` runs pure. Writes two scores, bands, and `score_explain_json`.
-7. **Review.** Human approves or rejects. `qualified` only by human action. `below_floor` stays visible, never deleted.
+7. **Review.** Human approves or rejects. `qualified` only by human action. Reject writes the domain to `do_not_contact` suppression list. Approving a `not_scored` prospect requires a note. `below_floor` stays visible, never deleted.
 8. **Export.** Client downloads xlsx; server records `exports` and upserts `deliveries`.
 
 Workflow granularity: one instance per run; steps batch 20-25 prospects to stay under the 1 MiB step-result cap; `step.do` retries with idempotency keys.
@@ -123,7 +123,7 @@ Segment selection happens at plan time. Each segment is configuration and owns i
 |---|---|---|---|
 | `ca_firm` | Parked for MVP (M0: no usable CA data in Geoapify) | `office.accountant`, `office.tax_advisor`, `office.financial_advisor` | Accounting practices buying white-label capacity |
 | `msme` | Enabled at M1 (M0 passed) | `office.company`, `office.it`, `commercial` | Indian MSMEs, funded startups, proprietors |
-| `manufacturer_distributor` | Disabled template | `production.factory`, `commercial.trade`, `office.company` | Manufacturers and distributors, pending Kripa confirmation |
+| `manufacturer_distributor` | Enabled | `production.factory`, `commercial.trade` | Manufacturers and traders; both categories always searched and interleaved under the demo cap |
 
 Verified against Geoapify's category list: there is no wholesale or distributor category; `commercial.trade` is the proxy. `production.factory` is the manufacturer category. The earlier guess is corrected.
 
@@ -139,10 +139,18 @@ Segment tags describe what each buyer *needs*, not what a CA firm advertises. `m
 
 | Component | Max | Rule |
 |---|---|---|
-| Service fit | 50 | Sum of matched segment tag points, capped at 50. Tag points configured per segment. |
+| Service fit | 50 | Sum of matched segment tag points, capped at 50. Tag points configured per segment. Weak tags score half points (rounded up, min 1). |
 | Size and scale | 25 | Headcount band 15 (1 -> 0, 2-4 -> 8, 5-50 -> 15, 51-200 -> 10, >200 -> 4) + office locations 10 (1 -> 0, 2-3 -> 3, 4+ -> 5) + 5 for unknown coverage handled by the unknown rule. |
 | Tenure and named people | 15 | Founding year 8 (>= 5y -> 8, 2-4y -> 5, < 2y -> 0) + team/partners page 7. |
 | Geography | 10 | In boundary 10, adjacent 5, outside 0. Computed from provider address, never from model output. |
+
+#### Tag strength and above-floor gate
+
+Each tag is configured as `strong` or `weak` in settings. Weak tags score half points (rounded up, min 1). Above-floor requires at least one strong tag **or** two verified tags from different evidence pages (about/home/team). Page-restricted tags (e.g. `multi_outlet`, `distribution_network`, `hiring_team`) only count from about/home/team page text, not product/feature pages. Non-root homepages (`/home`, `/index.*`, language-prefixed homes, Google Sites-style paths, or a URL matching the recorded final homepage) count as home.
+
+#### Quote quality
+
+Quotes must be ≥5 words or ≥25 chars. Quotes equal to a menu/link/heading label are rejected. Failed quality checks make the tag false.
 
 ### Contactability (0-100), segment independent
 
@@ -174,14 +182,19 @@ No other hidden caps. Solo practitioners get no cap by default (`solo_policy: of
 
 - No Contactability gate. Validity already requires one channel.
 - Per-segment `fit_floor`, provisional 40 until the M0 spike calibrates it.
+- Above-floor gate: at least one strong tag **or** two verified tags from different evidence pages. Prospects below the gate are `below_floor` even if their raw score meets `fit_floor`.
 - Everything at or above the floor is exportable, sorted Fit descending then Contactability descending, with both bands visible.
 - Below floor is `below_floor`, visible with explanations, not rejected or deleted.
 - `needs_manual_contact_research` when no verified email or phone from the site, or Contactability below 40. Filterable, never disqualifying.
-- `qualified` is human-only.
+- `qualified` is human-only. Approving a `not_scored` prospect requires a note explaining why.
 
 ### Quote verification
 
 For every tag with `present: true`, NFKC-normalize, lowercase, and collapse whitespace on both the quote and the full fetched text. Substring check. Miss -> tag false, `verified: false`, event `quote_unverified`. Per-run failure rate above 5% raises a run warning. Raw stored tags also record a `verified_quote` boolean.
+
+#### Quote quality
+
+Every verified quote must be ≥5 words or ≥25 chars. Quotes equal to a menu/link/heading label are rejected. A failed quality check makes the tag false.
 
 ## 9. Extraction with Groq
 
@@ -226,7 +239,7 @@ Cloudflare Access in front of `leads.kripa.tech`. One-time PIN for the initial u
 - Raw provider payloads: 90 days.
 - Events: 12 months. Run and export metadata: 24 months.
 - Monthly purge Workflow.
-- Store business channels only; prefer role addresses. Honour deletion requests within 30 days. Maintain `do_not_contact`, checked at export.
+- Store business channels only; prefer role addresses. Honour deletion requests within 30 days. Maintain `do_not_contact`, checked at export **and at discovery**.
 - Outbound calls, personal mobile numbers, or exporting outside the firm would require a DPDP Act 2023 review. Not in MVP scope.
 
 ## 13. Milestones
@@ -282,7 +295,7 @@ Implemented and deployed:
 - Area input with Geoapify Geocoding candidates and optional country filter; plan shows selected segments and a worst-case credit estimate.
 - Segment categories drive Geoapify Places queries with 500-result paging, 429/5xx retry, and rate limiting from settings.
 - Place Details supplies website/phone/email; raw payloads and per-field provenance are stored.
-- Dedupe by `place_id` then company key (normalized domain, else E.164 phone, else name+city); `deliveries` exclusion unless the per-run toggle is on.
+- Dedupe by `place_id` then company key (normalized domain, else E.164 phone, else name+city); `deliveries` exclusion unless the per-run toggle is on. `do_not_contact` suppression list checked at discovery in all future runs.
 - Run creation snapshots selected segments and rubrics; start triggers the `LeadRunWorkflow` instance; statuses `planned`/`discovering`/`completed`/`failed`; raw/valid/invalid/credit counts are persisted.
 - Daily credit budget is checked before planning and enforced by the client during discovery.
 
@@ -318,11 +331,11 @@ Implemented and deployed:
 
 ### M5 — Review
 
-Implemented locally (not deployed yet):
+Implemented and deployed:
 
 - Prospect list filters: `all`, `scored`, `below_floor`, `not_scored`, `qualified`, `rejected`, plus a `needs_manual_contact_research` toggle. `GET /api/runs/:id/prospects?status=a,b&manual=1`.
 - Contact editing: `PATCH /api/runs/:id/prospects/:prospectId` updates phone, email, website, or the manual-research flag. Edits are rejected if they would leave the prospect with no contact channel, an invalid email, a non-http(s) website, or a phone outside 6-15 digits. A `prospect_edited` event records before/after values.
-- Human review: `POST /api/runs/:id/prospects/:prospectId/approve|reject|reset`. `approve` sets status `qualified` (human-only), `reject` sets `rejected`, and `reset` returns a reviewed prospect to its score-derived status (`scored`, `below_floor`, or `not_scored`). Events: `prospect_qualified`, `prospect_rejected`, `prospect_review_reset`.
+- Human review: `POST /api/runs/:id/prospects/:prospectId/approve|reject|reset`. `approve` sets status `qualified` (human-only; requires a note when approving a `not_scored` prospect), `reject` sets `rejected` and writes the prospect domain to `do_not_contact` with a reason, and `reset` returns a reviewed prospect to its score-derived status (`scored`, `below_floor`, or `not_scored`). Events: `prospect_qualified`, `prospect_rejected`, `prospect_review_reset`.
 - Run counts gain `qualified` and `rejected`, refreshed after each review action. `GET /api/runs/:id/events?prospectId=` exposes the audit trail.
 - Web UI adds the filter bar, inline contact editor, approve/reject/reset controls, research-flag toggle, and per-prospect history. Rejected prospects are excluded from the client export payload.
 - Status enum now uses `qualified` (not `approved`) to match the locked decision. No migration is required; status is TEXT and counts are JSON.
@@ -330,7 +343,7 @@ Implemented locally (not deployed yet):
 
 ### M6 — Export
 
-Client xlsx with attribution and provenance; deliveries write; include-previously-delivered toggle; exports audit; shortfall and widening options.
+Implemented and deployed, gated behind `settings.exports.enabled` (default off pending Kripa sign-off): client xlsx with attribution and provenance; deliveries write; include-previously-delivered toggle; exports audit; shortfall and widening options.
 
 ### M7 — Calibration and hardening
 
@@ -371,3 +384,26 @@ Kripa labels ~20 prospects good/bad. Present as a sanity check, not proof: 70% t
 | 2026-11-19 | Groq JSON validation | `openai/gpt-oss-120b` returned `json_validate_failed` with empty generation at a 400-token cap. Low reasoning effort plus an 800-token cap fixed it; a retry without `response_format` is retained as fallback. |
 | 2026-11-19 | M4 deploy | Worker `3d2f3245-ae0b-4a2b-9642-b7837c7ceab3` deployed; no new migration; `GROQ_API_KEY` set; `leads.kripa.tech` and `/api/health` still 302 to Access. |
 | 2026-11-27 | M5 verification | Typecheck clean; 90 unit tests pass; smoke seeds a scored prospect and covers filtered listing, contact edit, clearing all channels (400), approve -> `qualified`, review events, reject -> `rejected`, reset -> `scored`, and count refresh. |
+| 2026-12-09 | M7 deploy | Worker `6d1c8f69-d99d-450f-b96d-ea69c55c3452`; quote-quality and tag-strength gates, suppression at discovery, email display, reason-specific `not_scored`; 95 tests. |
+| 2026-12-12 | Demo tier + manufacturer segment | Migrations `0004`–`0007` applied; demo presets 2 categories, 5 place-details, ≤5 websites, ≤4 extractions; manufacturer/trade categories interleaved; 103 tests; Worker `52e72218-527b-4f32-8c4e-e66d32f73efe`. |
+| 2026-12-12 | Non-root homepage evidence | `classifyPageKind`/`isEvidencePage` accept `/home`, `/index.*`, and URLs matching `websiteFinalUrl`; 107 tests; Worker `60a9e02b-8e38-4155-9f1e-c19f91963c0a`. |
+| 2026-12-12 | UI + not-scored detail fixes | Source URL interpolation fixed; unscorable prospects get per-fact reason detail; tag pluralization fixed; 110 tests; Worker `fd566e70-80af-48b5-ab46-b3b1cced83b9`. |
+
+## 16. Deployment tiers (Demo / Full)
+
+The Cloudflare Workers Free plan caps external subrequests at **50 per Workflow _instance_** (not per step); retries and redirects inside a step share that budget, so chunking steps does **not** reset it. A full-scale Chennai-style run needs roughly 5,000–8,000 external subrequests per instance and cannot complete on Free.
+
+| | Demo tier (Free) | Full tier (Paid) |
+|---|---|---|
+| Purpose | Real end-to-end demo for Kripa | Production-scale runs |
+| Subrequest cap per instance | ≤ ~45 external (headroom under 50) | 10,000 default; up to 10M configurable |
+| Typical run size | ≤4 scored prospects | Hundreds |
+| Discovery | 2 category searches + 5 place-details (manufacturer + trade interleaved) | All enabled categories × maxResultsPerCategory |
+| Enrichment | ≤ 5 websites × ≤ 2 pages | Settings-driven (default 3 pages/site) |
+| Extraction | ≤ 4 Groq calls | One per usable prospect |
+| Data | Real Geoapify/Groq/website fetches | Real fetches |
+| UI badge | `Demo` | `Full` (disabled placeholder when Free) |
+
+Both tiers share `@kripa/shared`, `@kripa/db`, and `@kripa/workflows`. The Full tier is preserved as the production path and shown as a placeholder requiring Workers Paid; nothing scoring-related is hardcoded. A hard `externalSubrequestBudget` guard (default 45) wraps injected `fetch` and stops a demo run gracefully if the budget is reached.
+
+See `NEW_PLAN.md` for the tier design record, caps, migrations `0004`–`0007`, and acceptance criteria.

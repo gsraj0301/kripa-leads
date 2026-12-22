@@ -10,6 +10,7 @@ import {
   updateProspectContact,
   updateRunCounts,
   addSuppression,
+  removeSuppression,
   type ProspectContactUpdate,
 } from "@kripa/db";
 import {
@@ -220,6 +221,12 @@ reviewRoutes.post("/runs/:id/prospects/:prospectId/:action", async (c) => {
         requestedBy: c.get("actor").email,
       });
     }
+  }
+
+  // Resetting a rejection undoes the suppression it created, so a lead rejected
+  // in error can be reviewed and exported again. Other reset transitions are no-ops.
+  if (action.data === "reset" && prospect.status === "rejected") {
+    await removeSuppression(c.env.DB, prospect.companyKey);
   }
 
   await refreshReviewCounts(c.env.DB, run.id);

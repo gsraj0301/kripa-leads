@@ -47,6 +47,7 @@ export interface ScoreProspectInput {
   contacts: ScoreContacts;
   geography: Geography;
   hasUsableText: boolean;
+  pagesFetched: number;
   configVersion: number;
   now?: Date;
 }
@@ -57,6 +58,17 @@ export interface ComponentExplanation {
   observation: "observed_true" | "observed_false" | "not_observable";
   reason: string;
   parts?: Record<string, unknown>;
+}
+
+export interface ConfidenceExplanation {
+  enabled: boolean;
+  score: number | null;
+  label: "High" | "Medium" | "Low" | "Not assessed";
+  evidenceShare: number;
+  unknownCreditPoints: number;
+  verifiedTags: number;
+  pagesFetched: number;
+  details: string[];
 }
 
 export interface ScoreExplanation {
@@ -91,7 +103,9 @@ export interface ScoreExplanation {
     strength?: "strong" | "weak";
     pageRestricted?: boolean;
     sourceUrl?: string | null;
+    failureReason?: string;
   }>;
+  confidence: ConfidenceExplanation;
 }
 
 export interface ScoreResult {
@@ -102,4 +116,5 @@ export interface ScoreResult {
   status: "scored" | "not_scored" | "below_floor";
   needsManualContactResearch: boolean;
   scoreExplain: ScoreExplanation | { version: 1; reason: string; detail?: string };
+  confidence: ConfidenceExplanation | null;
 }

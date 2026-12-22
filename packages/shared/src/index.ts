@@ -1,5 +1,6 @@
 export * from "./common";
 export * from "./discovery";
+export * from "./boundary";
 export * from "./enrichment";
 export * from "./estimate";
 export * from "./extraction";

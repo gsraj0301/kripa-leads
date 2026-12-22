@@ -87,6 +87,7 @@ export function buildProspectsRows(prospects: Prospect[], settings: Settings): P
               : "not_scored"),
             needsManualContactResearch: prospect.needsManualContactResearch,
             scoreExplain: prospect.scoreExplain as unknown as never,
+            confidence: null,
           },
           segment,
           settings.scoring,

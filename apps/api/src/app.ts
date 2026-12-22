@@ -46,6 +46,10 @@ export function createApp() {
   api.use("/runs", requireActor);
   api.use("/runs/*", requireActor);
 
+  // Every /api/* route except /health requires an authenticated actor. /health is
+  // registered above and responds without calling next, so it stays public.
+  api.use("*", requireActor);
+
   api.route("/", metaRoutes);
   api.route("/settings", settingsRoutes);
   api.route("/", reviewRoutes);

@@ -108,7 +108,9 @@ export function socialHostOf(href: string): string | null {
 
 export function extractCopyrightYear(text: string, now = new Date()): number | null {
   const currentYear = now.getUTCFullYear();
-  const matches = text.matchAll(/(?:©|\(c\)|copyright)[^0-9]{0,12}((?:19|20)\d{2})/gi);
+  const matches = text.matchAll(
+    /(?:©|\(c\)|copyright|(?:^|[\s(])@)[^0-9]{0,12}((?:19|20)\d{2})/gi,
+  );
   let best: number | null = null;
   for (const match of matches) {
     const year = Number(match[1]);
@@ -151,6 +153,8 @@ const CONTACT_PAGE_SCORES: Array<[RegExp, number]> = [
   [/\bcontact(?:-us)?\b|\bget-in-touch\b|\breach-us\b|\benquiry\b|\benquiries\b/i, 100],
   [/\babout(?:-us)?\b|\bwho-we-are\b|\bcompany\b/i, 80],
   [/\bteam\b|\bpeople\b|\bleadership\b|\bpartners\b/i, 70],
+  [/\binfrastructure\b|\bfacilit(?:y|ies)\b|\bplant\b|\bcapabilities\b|\bmanufactur(?:ing|er)\b/i, 60],
+  [/\bcareers?\b|\bjobs?\b|\bhiring\b/i, 50],
   [/\bservices?\b|\bsolutions?\b/i, 20],
 ];
 

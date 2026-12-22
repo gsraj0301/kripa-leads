@@ -19,7 +19,8 @@ export interface ExtractionCoverageConfig {
   pageBudgets: PageCharacterBudgets;
 }
 
-const HOME_PATH = /^\/(?:index\.(?:html?|php|aspx?))?\/?$/;
+const HOME_PATH =
+  /^\/(?:index(?:\.(?:html?|php|aspx?))?)?\/?$|(?:^|\/)home(?:page)?\/?$/;
 
 export function classifyPageKind(url: string): PageKind {
   let path: string;

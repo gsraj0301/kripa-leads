@@ -272,7 +272,15 @@ export async function enrichProspect(
   if (merged.copyrightYear !== null) provenance.websiteCopyrightYear = provenanceEntry(finalUrl, fetchedAt);
   if (merged.title) provenance.websiteTitle = provenanceEntry(finalUrl, fetchedAt);
   if (merged.description) provenance.websiteDescription = provenanceEntry(finalUrl, fetchedAt);
-  if (codeFacts.founded || codeFacts.team || codeFacts.offices) {
+  if (
+    codeFacts.founded ||
+    codeFacts.team ||
+    codeFacts.offices ||
+    codeFacts.legalForm ||
+    codeFacts.gstin ||
+    codeFacts.cin ||
+    codeFacts.udyam
+  ) {
     provenance.websiteCodeFacts = {
       source: "website",
       source_url: finalUrl,

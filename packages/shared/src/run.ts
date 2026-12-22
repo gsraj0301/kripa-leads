@@ -28,6 +28,7 @@ export const RunCountsSchema = z.object({
   enrichmentFailureReasons: z.record(z.string(), z.number().int().min(0)).default({}),
   droppedDelivered: z.number().int().min(0).default(0),
   droppedSuppressed: z.number().int().min(0).default(0),
+  outsideBoundary: z.number().int().min(0).default(0),
   enterpriseExcluded: z.number().int().min(0).default(0),
   invalid: z.number().int().min(0).default(0),
   duplicatePlaceIds: z.number().int().min(0).default(0),

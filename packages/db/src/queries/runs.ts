@@ -13,6 +13,7 @@ export interface CreateRunInput {
   resolvedLabel: string | null;
   segmentIds: string[];
   includePreviouslyDelivered: boolean;
+  mode: string;
   plan: Record<string, unknown>;
   segmentsSnapshot: Record<string, unknown>;
   scoringSnapshot: Record<string, unknown>;
@@ -27,6 +28,7 @@ function toRun(row: RunRow): Run {
     resolvedLabel: row.resolved_label,
     segmentIds: parseJson<string[]>(row.segment_ids_json, []),
     includePreviouslyDelivered: row.include_previously_delivered === 1,
+    mode: row.mode,
     plan: parseJson<Record<string, unknown>>(row.plan_json, {}),
     segmentsSnapshot: parseJson<Record<string, unknown>>(row.segments_snapshot_json, {}),
     scoringSnapshot: parseJson<Record<string, unknown>>(row.scoring_snapshot_json, {}),
@@ -45,10 +47,10 @@ export async function createRun(db: D1Database, input: CreateRunInput): Promise<
     .prepare(
       `INSERT INTO runs
         (id, area_text, resolved_place_id, resolved_label, segment_ids_json,
-         include_previously_delivered, plan_json, segments_snapshot_json,
+         include_previously_delivered, mode, plan_json, segments_snapshot_json,
          scoring_snapshot_json, scoring_config_version, status, counts_json,
          created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'planned', '{}', ?, ?)`,
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'planned', '{}', ?, ?)`,
     )
     .bind(
       id,
@@ -57,6 +59,7 @@ export async function createRun(db: D1Database, input: CreateRunInput): Promise<
       input.resolvedLabel,
       jsonText(input.segmentIds),
       input.includePreviouslyDelivered ? 1 : 0,
+      input.mode,
       jsonText(input.plan),
       jsonText(input.segmentsSnapshot),
       jsonText(input.scoringSnapshot),

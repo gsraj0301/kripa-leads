@@ -16,6 +16,7 @@ export interface RunRow {
   resolved_label: string | null;
   segment_ids_json: string;
   include_previously_delivered: number;
+  mode: string;
   plan_json: string;
   segments_snapshot_json: string;
   scoring_snapshot_json: string;

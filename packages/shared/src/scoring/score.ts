@@ -1,6 +1,15 @@
 import type { Tag } from "../prospect";
 import { normalizeEmail, normalizePhone, sameSite } from "../enrichment/html";
-import type { ComponentExplanation, ScoreExplanation, ScoreProspectInput, ScoreResult } from "./types";
+import { normalizedName, websiteDomain } from "../discovery";
+import { isValidQuote, quoteAppearsInText } from "../extraction/quotes";
+import { SCORING_DEFAULTS } from "../settings";
+import type {
+  ComponentExplanation,
+  ConfidenceExplanation,
+  ScoreExplanation,
+  ScoreProspectInput,
+  ScoreResult,
+} from "./types";
 
 function numberValue(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) ? value : null;
@@ -26,11 +35,25 @@ function round1(value: number): number {
   return Math.round(value * 10) / 10;
 }
 
-function isEvidencePage(url: string | null): boolean {
+function isEvidencePage(url: string | null, homepageUrl: string | null = null): boolean {
   if (!url) return false;
   try {
-    const path = new URL(url).pathname.toLowerCase();
-    return /(about|team|home|company|our-story|who-we-are|profile|overview|leadership|partners|careers?|jobs|hiring|our-people|management)/.test(path);
+    const parsed = new URL(url);
+    const path = parsed.pathname.toLowerCase();
+    const homePath = /^\/(?:index(?:\.(?:html?|php|aspx?))?)?\/?$|(?:^|\/)home(?:page)?\/?$/;
+    if (homePath.test(path)) return true;
+    if (homepageUrl) {
+      try {
+        const homepage = new URL(homepageUrl);
+        const normalize = (value: string) => value.replace(/\/+$/, "").toLowerCase() || "/";
+        if (sameSite(url, homepageUrl) && normalize(parsed.pathname) === normalize(homepage.pathname)) {
+          return true;
+        }
+      } catch {
+        // fall through to the path-based rule
+      }
+    }
+    return /(about|team|company|our-story|who-we-are|profile|overview|leadership|partners|careers?|jobs|hiring|our-people|management|infrastructure|facilit(?:y|ies)|plant|capabilities|manufacturing)/.test(path);
   } catch {
     return false;
   }
@@ -213,11 +236,13 @@ export function scoreProspect(input: ScoreProspectInput): ScoreResult {
         reason: "no_usable_text",
         detail: notUsableTextDetail(input.facts),
       },
+      confidence: null,
     };
   }
 
   const now = input.now ?? new Date();
   const facts = input.facts;
+  const homepageUrl = stringValue(facts.websiteFinalUrl) ?? stringValue(facts.websiteUrl);
   const tagExplanations: ScoreExplanation["tags"] = [];
 
   let serviceFit = 0;
@@ -229,13 +254,20 @@ export function scoreProspect(input: ScoreProspectInput): ScoreResult {
     const strength = input.segment.tagStrength[id] ?? "strong";
     const isPageRestricted = input.segment.pageRestrictedTags.includes(id);
     const claimed = Boolean(tag?.present && tag.verified);
-    const pageOK = !isPageRestricted || isEvidencePage(tag?.sourceUrl ?? null);
+    const pageOK = !isPageRestricted || isEvidencePage(tag?.sourceUrl ?? null, homepageUrl);
     const counted = claimed && pageOK;
     if (counted) {
       const tagPoints = strength === "weak" ? Math.max(1, Math.round(points * 0.5)) : points;
       serviceFit += tagPoints;
       if (strength === "strong") strongTagCount += 1;
       if (tag?.sourceUrl) verifiedTagPages.add(tag.sourceUrl);
+    }
+    let failureReason: string | undefined;
+    if (tag?.present && !(tag?.verified && counted)) {
+      const quote = tag?.quote ?? null;
+      if (!quote) failureReason = "No quote provided.";
+      else if (!isValidQuote(quote)) failureReason = "Quote failed quality checks.";
+      else failureReason = "Quote not found in page text.";
     }
     tagExplanations.push({
       id,
@@ -246,6 +278,7 @@ export function scoreProspect(input: ScoreProspectInput): ScoreResult {
       strength,
       pageRestricted: isPageRestricted,
       sourceUrl: tag?.sourceUrl ?? null,
+      failureReason,
     });
   }
   serviceFit = Math.min(serviceFit, input.rubric.fit.serviceFit);
@@ -285,12 +318,91 @@ export function scoreProspect(input: ScoreProspectInput): ScoreResult {
   const geographyObservation =
     input.geography === "unknown" ? "not_observable" : "observed_true";
 
-  const totalBeforeDeductions =
-    serviceFit + sizePoints + tenurePoints + geographyPoints;
-
   const deductions: Array<{ id: string; mode: "exclude" | "deduct"; points: number; applied: boolean }> = [];
   let deductionTotal = 0;
   let excluded = false;
+
+  const publicSector = input.scoring.publicSector ?? SCORING_DEFAULTS.publicSector;
+  const domain = stringValue(facts.websiteUrl) ? websiteDomain(stringValue(facts.websiteUrl) ?? "") : null;
+  const name = stringValue(facts.name);
+  const normalized = normalizedName(name ?? "") ?? "";
+  const suffixMatches = (domainValue: string | null, suffix: string): boolean =>
+    domainValue ? domainValue === suffix || domainValue.endsWith("." + suffix) : false;
+  const publicSectorExcluded = domain ? publicSector.excludedSuffixes.some((suffix) => suffixMatches(domain, suffix)) : false;
+  const keywordMatches = publicSector.flagNameKeywords
+    .map((keyword) => normalizedName(keyword))
+    .filter((value): value is string => value !== null);
+  const publicSectorFlagged =
+    !publicSectorExcluded &&
+    domain
+      ? publicSector.flagSuffixes.some((suffix) => suffixMatches(domain, suffix)) ||
+        keywordMatches.some((keyword) => normalized.includes(keyword))
+      : false;
+  if (publicSectorExcluded) {
+    excluded = true;
+    deductions.push({ id: "public_sector_affiliation", mode: "exclude", points: 0, applied: true });
+  } else if (publicSectorFlagged) {
+    deductionTotal += publicSector.flagPoints;
+    deductions.push({ id: "public_sector_affiliation", mode: "deduct", points: publicSector.flagPoints, applied: true });
+  }
+
+  const largeGroup = input.scoring.largeGroup ?? SCORING_DEFAULTS.largeGroup;
+  const largeGroupTagId = largeGroup.tagId ?? "large_group";
+  const largeGroupTag = verifiedTag(input.tags, largeGroupTagId);
+  if (largeGroupTag && !deductions.some((deduction) => deduction.id === largeGroupTagId)) {
+    deductionTotal += largeGroup.points;
+    deductions.push({ id: largeGroupTagId, mode: "deduct", points: largeGroup.points, applied: true });
+  }
+
+  const totalBeforeDeductions =
+    serviceFit + sizePoints + tenurePoints + geographyPoints;
+
+  let unknownCreditPoints = 0;
+  if (headcount.observation === "not_observable") unknownCreditPoints += headcount.points;
+  if (offices.observation === "not_observable") unknownCreditPoints += offices.points;
+  if (founded.observation === "not_observable") unknownCreditPoints += founded.points;
+  if (!teamPresent) unknownCreditPoints += teamPoints;
+
+  const confidenceCfg = input.scoring.confidence ?? SCORING_DEFAULTS.confidence;
+  let confidenceExplain: ConfidenceExplanation = {
+    enabled: false,
+    score: null,
+    label: "Not assessed",
+    evidenceShare: 0,
+    unknownCreditPoints,
+    verifiedTags: 0,
+    pagesFetched: input.pagesFetched,
+    details: [],
+  };
+  if (input.hasUsableText && confidenceCfg.enabled) {
+    const totalBefore = totalBeforeDeductions <= 0 ? 1 : totalBeforeDeductions;
+    const evidenceShare = clamp(1 - unknownCreditPoints / totalBefore, 0, 1);
+    const verifiedTags = tagExplanations.filter(
+      (tag) => tag.verified && tag.strength === "strong",
+    ).length;
+    const score = roundScore(
+      confidenceCfg.weights.evidenceShare * evidenceShare +
+        confidenceCfg.weights.verifiedTags *
+          Math.min(verifiedTags / confidenceCfg.targets.verifiedTags, 1) +
+        confidenceCfg.weights.pagesFetched *
+          Math.min(input.pagesFetched / confidenceCfg.targets.pagesFetched, 1),
+    );
+    let label: ConfidenceExplanation["label"];
+    if (score >= confidenceCfg.thresholds.high) label = "High";
+    else if (score >= confidenceCfg.thresholds.medium) label = "Medium";
+    else label = "Low";
+    confidenceExplain = {
+      enabled: true,
+      score,
+      label,
+      evidenceShare,
+      unknownCreditPoints,
+      verifiedTags,
+      pagesFetched: input.pagesFetched,
+      details: [],
+    };
+  }
+
   for (const flag of input.rubric.negativeFlags) {
     const tag = verifiedTag(input.tags, flag.id);
     if (!tag) {
@@ -438,6 +550,8 @@ export function scoreProspect(input: ScoreProspectInput): ScoreResult {
     (siteEmails.length === 0 && sitePhones.length === 0) ||
     contactabilityScore < input.scoring.manualResearchBelowContactability;
 
+  const verifiedServiceTags = tagExplanations.filter((tag) => tag.present && tag.verified).length;
+
   const scoreExplain: ScoreExplanation = {
     version: 1,
     configVersion: input.configVersion,
@@ -448,7 +562,7 @@ export function scoreProspect(input: ScoreProspectInput): ScoreResult {
         points: round1(serviceFit),
         max: input.rubric.fit.serviceFit,
         observation: "observed_true",
-        reason: `${tagExplanations.filter((tag) => tag.present && tag.verified).length} verified service tags.`,
+        reason: `${verifiedServiceTags} verified service tag${verifiedServiceTags === 1 ? "" : "s"}.`,
       },
       size: {
         points: round1(sizePoints),
@@ -476,8 +590,12 @@ export function scoreProspect(input: ScoreProspectInput): ScoreResult {
         observation: geographyObservation,
         reason:
           input.geography === "unknown"
-            ? "Geography could not be derived from provider data."
-            : `Provider address is ${input.geography} the boundary.`,
+            ? "Location could not be confirmed against the search boundary."
+            : input.geography === "in"
+              ? "Provider address is inside the search boundary."
+              : input.geography === "outside"
+                ? "Provider address is outside the search boundary."
+                : "Provider address is adjacent to the search boundary.",
       },
       negativeFlags: deductions,
       soloPolicy: { policy: input.segment.soloPolicy, applied: soloApplied, cap: soloCap },
@@ -493,6 +611,7 @@ export function scoreProspect(input: ScoreProspectInput): ScoreResult {
       total: contactabilityScore,
     },
     tags: tagExplanations,
+    confidence: confidenceExplain,
   };
 
   return {
@@ -503,5 +622,6 @@ export function scoreProspect(input: ScoreProspectInput): ScoreResult {
     status: band === "below_floor" || band === "excluded" ? "below_floor" : "scored",
     needsManualContactResearch,
     scoreExplain,
+    confidence: input.hasUsableText ? confidenceExplain : null,
   };
 }

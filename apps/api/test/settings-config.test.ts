@@ -25,13 +25,19 @@ describe("default settings", () => {
     }
   });
 
-  it("ships msme enabled and the parked segments disabled", () => {
+  it("ships msme and manufacturers & traders enabled and the ca segment parked", () => {
     const byId = new Map(DEFAULT_SETTINGS_CONFIG.segments.map((segment) => [segment.id, segment]));
     expect(byId.get("msme")?.enabled).toBe(true);
     expect(byId.get("msme")?.fitFloor).toBe(40);
     expect(byId.get("msme")?.categories).toEqual(["office.company", "office.it", "commercial"]);
     expect(byId.get("ca_firm")?.enabled).toBe(false);
-    expect(byId.get("manufacturer_distributor")?.enabled).toBe(false);
+    expect(byId.get("manufacturer_distributor")?.enabled).toBe(true);
+    expect(byId.get("manufacturer_distributor")?.categories).toEqual([
+      "production.factory",
+      "commercial.trade",
+    ]);
+    expect(DEFAULT_SETTINGS_CONFIG.demo.maxCategories).toBe(2);
+    expect(DEFAULT_SETTINGS_CONFIG.demo.maxPlaceDetails).toBe(5);
   });
 
   it("keeps retention aligned with the plan", () => {

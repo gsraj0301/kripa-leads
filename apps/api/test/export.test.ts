@@ -45,6 +45,7 @@ function makeRun(area = "Chennai"): Run {
       enrichmentFailureReasons: {},
       droppedDelivered: 0,
       droppedSuppressed: 0,
+      outsideBoundary: 0,
       enterpriseExcluded: 0,
       invalid: 0,
       duplicatePlaceIds: 0,
@@ -67,10 +68,11 @@ function makeSettings(): Settings {
       eventsMonths: 12,
       runMetadataMonths: 24,
     },
-    discovery: {
+      discovery: {
       maxResultsPerCategory: 500,
       minIntervalMs: 300,
       dailyCreditBudget: 3000,
+      boundaryCreditReserve: 12,
       defaultCountryCode: "in",
       enterpriseFilter: { enabled: true, brands: [], operators: [] },
     },
@@ -106,6 +108,19 @@ function makeSettings(): Settings {
       bands: { fit: { low: 40, medium: 60, high: 80 }, contactability: { low: 20, medium: 40, high: 70 } },
       manualResearchBelowContactability: 40,
       roleEmailPrefixes: ["info"],
+      publicSector: {
+        excludedSuffixes: ["gov.in", "nic.in", "gov"],
+        flagSuffixes: ["ac.in", "edu.in"],
+        flagNameKeywords: ["Railways", "Ministry", "Municipal Corporation", "Government of"],
+        flagPoints: 15,
+      },
+      largeGroup: { tagId: "large_group", points: 15 },
+      confidence: {
+        enabled: false,
+        weights: { evidenceShare: 60, verifiedTags: 25, pagesFetched: 15 },
+        targets: { verifiedTags: 3, pagesFetched: 2 },
+        thresholds: { high: 80, medium: 50 },
+      },
     },
     exports: { enabled: false },
     planYields: {

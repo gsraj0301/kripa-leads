@@ -113,16 +113,13 @@ const MENU_LINK_HEADING_LABELS = new Set([
   "opening", "employment", "work with us", "join us", "about us",
   "our team", "our story", "company", "history", "mission", "vision",
   "values", "leadership", "founders", "board", "advisors",
+  "across warehouses, showrooms, and branches",
 ]);
 
 export function isMenuLinkHeadingLabel(quote: string): boolean {
   const normalized = normalizeForQuoteMatch(quote);
   if (!normalized) return false;
-  const words = normalized.split(/\s+/).filter(Boolean);
-  if (words.length <= 2) {
-    return MENU_LINK_HEADING_LABELS.has(normalized);
-  }
-  return false;
+  return MENU_LINK_HEADING_LABELS.has(normalized);
 }
 
 export function isValidQuote(quote: string): boolean {

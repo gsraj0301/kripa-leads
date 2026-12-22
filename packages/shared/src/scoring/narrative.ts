@@ -40,7 +40,7 @@ const COMPONENT_LABELS: Record<string, { label: string; positive: string; negati
   serviceFit: { label: "Services they need", positive: "signals match", negative: "no matching signals" },
   size: { label: "Size of business", positive: "matches our sweet spot", negative: "outside our typical range" },
   tenure: { label: "How established", positive: "well established", negative: "recently started" },
-  geography: { label: "Location", positive: "inside your search area", negative: "outside your search area" },
+  geography: { label: "Location", positive: "inside the search boundary", negative: "outside the search boundary" },
   reachableChannel: { label: "Phone and email", positive: "reachable", negative: "hard to reach" },
   workingSite: { label: "Website health", positive: "works well", negative: "issues found" },
   contactPath: { label: "Contact options", positive: "easy to contact", negative: "limited contact options" },
@@ -84,11 +84,12 @@ function formatComponent(
     key === "geography" && component.observation === "observed_true"
       ? "Map data"
       : humanizeObservation(component.observation);
-  const scoreText = `${Math.round(component.points)} / ${Math.round(component.max)}`;
+  const scoreText = `${Math.round(component.points)} of ${Math.round(component.max)} points`;
+  const componentPct = component.max > 0 ? Math.round((component.points / component.max) * 100) : 0;
   const bandLabels = key.startsWith("reachable") || key.startsWith("working") || key.startsWith("contact") || key.startsWith("freshness")
     ? narrative.contactabilityBandLabels
     : narrative.fitBandLabels;
-  const bandLabel = getBandLabel(component.points, null, bandLabels, 0);
+  const bandLabel = getBandLabel(componentPct, null, bandLabels, 0);
 
   return {
     label: labels.label,

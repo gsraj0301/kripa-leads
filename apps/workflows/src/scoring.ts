@@ -1,5 +1,6 @@
 import {
   createGroqProvider,
+  DemoBudgetExceeded,
   EXTRACTION_DEFAULTS,
   extractProspect,
   GroqQuotaError,
@@ -9,14 +10,20 @@ import {
   budgetAfterUsage,
   buildExtractionText,
   classifyPageKind,
+  BoundarySchema,
+  geographyForPoint,
+  notUsableTextDetail,
   scoreProspect,
+  type Boundary,
   type ExtractionConfig,
   type Rubric,
   type CountEvidence,
   type RunCounts,
   type ScoringConfig,
   type Segment,
+  type Tag,
   type TokenUsage,
+  isResourceLimitError,
 } from "@kripa/shared";
 import {
   ensureSettings,
@@ -25,7 +32,7 @@ import {
   getRun,
   getRunGroqTokens,
   insertEvent,
-  markNotScoredProspects,
+  listUnscorableProspects,
   markProspectNotScored,
   markRemainingEnrichedNotScored,
   summarizeEnrichment,
@@ -42,6 +49,7 @@ export interface ScoringEnv {
 export interface ScoringContext {
   configVersion: number;
   resolvedPlaceId: string | null;
+  boundary: Boundary | null;
   segments: Segment[];
   rubrics: Record<string, Rubric>;
   scoring: ScoringConfig;
@@ -53,7 +61,9 @@ export type ScoringStepResult =
   | { kind: "processed"; status: string; fitScore: number | null; usage: TokenUsage | null }
   | { kind: "quota"; retryAt: number }
   | { kind: "run_budget"; used: number }
-  | { kind: "failed"; message: string };
+  | { kind: "demo_budget"; used: number }
+  | { kind: "failed"; message: string }
+  | { kind: "resource"; message: string };
 
 function utcDatePrefix(now = new Date()): string {
   return now.toISOString().slice(0, 10);
@@ -72,9 +82,14 @@ export async function loadScoringContext(
   const settings = await ensureSettings(env.DB);
   const segments = SegmentsSnapshotSchema.parse(run.segmentsSnapshot).segments;
   const snapshot = ScoringSnapshotSchema.parse(run.scoringSnapshot);
+  const snapshotBoundary = (run.scoringSnapshot as { boundary?: unknown } | null)?.boundary;
+  const planBoundary = (run.plan as { boundary?: unknown } | null)?.boundary;
+  const boundaryResult = BoundarySchema.safeParse(snapshotBoundary ?? planBoundary);
+  const boundary = boundaryResult.success ? boundaryResult.data : null;
   return {
     configVersion: run.scoringConfigVersion,
     resolvedPlaceId: run.resolvedPlaceId,
+    boundary,
     segments,
     rubrics: snapshot.rubrics,
     scoring: snapshot.scoring ?? settings.scoring ?? SCORING_DEFAULTS,
@@ -86,12 +101,17 @@ export async function markUnscorableProspects(
   env: ScoringEnv,
   runId: string,
 ): Promise<number> {
-  return markNotScoredProspects(
-    env.DB,
-    runId,
-    "no_usable_text",
-    "The website did not yield enough readable text to score.",
-  );
+  const prospects = await listUnscorableProspects(env.DB, runId);
+  let updated = 0;
+  for (const prospect of prospects) {
+    updated += await markProspectNotScored(
+      env.DB,
+      prospect.id,
+      "no_usable_text",
+      notUsableTextDetail(prospect.facts),
+    );
+  }
+  return updated;
 }
 
 export async function markExtractionDisabled(env: ScoringEnv, runId: string): Promise<number> {
@@ -155,6 +175,39 @@ interface StoredCodeFact {
   sourceUrl: string;
 }
 
+interface StoredCodeTextFact {
+  value: string;
+  quote: string;
+  sourceUrl: string;
+}
+
+function mergeCodeTags(
+  tags: Record<string, Tag>,
+  facts: Record<string, unknown>,
+  segment: Segment,
+  rubric: Rubric,
+): Record<string, Tag> {
+  const code = (facts.websiteCodeFacts ?? {}) as {
+    gstin?: StoredCodeTextFact | null;
+  };
+  const merged = { ...tags };
+  if (code.gstin && segment.tags.includes("gst_registered")) {
+    const existing = merged.gst_registered;
+    if (!existing?.verified) {
+      merged.gst_registered = {
+        id: "gst_registered",
+        present: true,
+        observability: "observed_true",
+        points: rubric.serviceFitTagPoints.gst_registered ?? 0,
+        quote: code.gstin.quote,
+        verified: true,
+        sourceUrl: code.gstin.sourceUrl,
+      };
+    }
+  }
+  return merged;
+}
+
 function mergeCodeCounts(
   facts: Record<string, unknown>,
   llmCounts: { team: number | null; offices: number | null; founded: number | null },
@@ -199,6 +252,7 @@ export async function scoreNextProspect(
   env: ScoringEnv,
   runId: string,
   context: ScoringContext,
+  fetchImpl?: typeof fetch,
 ): Promise<ScoringStepResult> {
   const prospect = await getNextProspectForExtraction(env.DB, runId);
   if (!prospect) return { kind: "done" };
@@ -220,12 +274,7 @@ export async function scoreNextProspect(
   const coverageText = buildExtractionText(snippets, extraction);
   const text = coverageText || usableText.slice(0, extraction.maxInputChars);
   if (!text.trim()) {
-    await markProspectNotScored(
-      env.DB,
-      prospect.id,
-      "no_usable_text",
-      "The enrichment record has no readable text.",
-    );
+    await markProspectNotScored(env.DB, prospect.id, "no_usable_text", notUsableTextDetail(prospect.facts));
     return { kind: "processed", status: "not_scored", fitScore: null, usage: null };
   }
 
@@ -246,7 +295,11 @@ export async function scoreNextProspect(
   const rubric = context.rubrics[prospect.segmentId];
   if (!rubric) throw new Error(`Rubric ${prospect.segmentId} is missing from the run snapshot.`);
 
-  const provider = createGroqProvider({ apiKey, config: extraction });
+  const provider = createGroqProvider({
+    apiKey,
+    config: extraction,
+    fetchImpl: fetchImpl ?? globalThis.fetch,
+  });
   const sourceUrl =
     typeof prospect.facts.websiteFinalUrl === "string"
       ? prospect.facts.websiteFinalUrl
@@ -256,16 +309,31 @@ export async function scoreNextProspect(
   try {
     outcome = await extractProspect({
       text: text.slice(0, extraction.maxInputChars),
+      pages: snippets
+        .filter((snippet) => snippet.text.trim().length > 0 && snippet.url)
+        .map((snippet) => ({ url: snippet.url, text: snippet.text })),
       segment,
       rubric,
       sourceUrl,
       provider,
     });
   } catch (error) {
+    if (error instanceof DemoBudgetExceeded) {
+      await markRemainingEnrichedNotScored(
+        env.DB,
+        runId,
+        "demo_limit",
+        "The demo subrequest budget was exhausted before this prospect could be extracted.",
+      );
+      return { kind: "demo_budget", used: error.used };
+    }
     if (error instanceof GroqQuotaError) {
       return { kind: "quota", retryAt: Math.max(error.retryAt, Date.now() + 1_000) };
     }
     const message = error instanceof Error ? error.message : String(error);
+    if (isResourceLimitError(message)) {
+      return { kind: "resource", message };
+    }
     await markProspectNotScored(env.DB, prospect.id, "extraction_failed", message);
     await insertEvent(env.DB, {
       runId,
@@ -278,16 +346,21 @@ export async function scoreNextProspect(
 
   const now = new Date();
   const mergedCounts = mergeCodeCounts(prospect.facts, outcome.counts, outcome.countEvidence);
+  const tags = mergeCodeTags(outcome.tags, prospect.facts, segment, rubric);
+  const geography = geographyForPoint(prospect.latitude, prospect.longitude, context.boundary);
+  const pagesFetched =
+    typeof prospect.enrichment?.pagesFetched === "number" ? prospect.enrichment.pagesFetched : 0;
   const result = scoreProspect({
     segment,
     rubric,
     scoring: context.scoring,
-    tags: outcome.tags,
+    tags,
     counts: mergedCounts.counts,
     facts: prospect.facts,
     contacts: { phone: prospect.phone, email: prospect.email },
-    geography: context.resolvedPlaceId ? "in" : "unknown",
+    geography,
     hasUsableText: true,
+    pagesFetched,
     configVersion: context.configVersion,
     now,
   });
@@ -295,7 +368,7 @@ export async function scoreNextProspect(
   await updateProspectScore(env.DB, {
     id: prospect.id,
     status: result.status,
-    tags: outcome.tags,
+    tags,
     fitScore: result.fitScore,
     fitBand: result.fitBand,
     contactabilityScore: result.contactabilityScore,

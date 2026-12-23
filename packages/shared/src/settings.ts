@@ -1,6 +1,11 @@
 import { z } from "zod";
 import { IsoDateSchema } from "./common";
-import { SegmentSchema } from "./segment";
+import {
+  SegmentSchema,
+  normalizeGeoapifyCategories,
+  uniqueSegmentId,
+  type Segment,
+} from "./segment";
 
 export const RetentionSchema = z.object({
   deliveriesMonths: z.number().int().positive().nullable(),
@@ -687,6 +692,58 @@ export type SettingsConfig = z.infer<typeof SettingsConfigSchema>;
 export type SettingsMeta = z.infer<typeof SettingsMetaSchema>;
 export type Settings = z.infer<typeof SettingsSchema>;
 
+export interface SegmentFromTemplateInput {
+  id?: string;
+  label: string;
+  buyer: string;
+  categories: string[];
+  enabled?: boolean;
+  fitFloor?: number;
+  templateSegment: Segment;
+  templateRubric: Rubric;
+  existingIds?: Iterable<string>;
+}
+
+export function buildSegmentFromTemplate(
+  input: SegmentFromTemplateInput,
+): { segment: Segment; rubric: Rubric } {
+  const label = input.label.trim();
+  if (!label) throw new Error("Business type label is required.");
+  const buyer = input.buyer.trim();
+  if (!buyer) throw new Error("Business type buyer description is required.");
+  const categories = normalizeGeoapifyCategories(input.categories);
+  if (categories.length === 0) throw new Error("Choose at least one Geoapify category.");
+  const id = input.id ?? uniqueSegmentId(label, input.existingIds ?? []);
+  const template = input.templateSegment;
+  const segment = SegmentSchema.parse({
+    id,
+    label,
+    buyer,
+    enabled: input.enabled ?? true,
+    categories,
+    tags: [...template.tags],
+    tagDefinitions: { ...template.tagDefinitions },
+    tagLabels: { ...template.tagLabels },
+    tagBenefits: { ...template.tagBenefits },
+    tagStrength: { ...template.tagStrength },
+    pageRestrictedTags: [...template.pageRestrictedTags],
+    ...(template.tenureTag ? { tenureTag: template.tenureTag } : {}),
+    soloPolicy: template.soloPolicy,
+    soloCap: template.soloCap,
+    fitFloor: input.fitFloor ?? template.fitFloor,
+  });
+  const rubric = RubricSchema.parse({
+    ...input.templateRubric,
+    fit: { ...input.templateRubric.fit },
+    contactability: { ...input.templateRubric.contactability },
+    points: JSON.parse(JSON.stringify(input.templateRubric.points)) as Rubric["points"],
+    serviceFitTagPoints: { ...input.templateRubric.serviceFitTagPoints },
+    negativeFlags: input.templateRubric.negativeFlags.map((flag) => ({ ...flag })),
+    unknownCredit: { ...input.templateRubric.unknownCredit },
+  });
+  return { segment, rubric };
+}
+
 export const PROVISIONAL_REASON =
   "Provisional defaults pending Kripa's approval (weights, fit floor 40, retention, solo off).";
 
@@ -715,187 +772,296 @@ const BASE_RUBRIC = {
   unknownCredit: { size: 0.5, tenure: 0.5 },
 };
 
+const MSME_SEGMENT: Segment = {
+  id: "msme",
+  label: "MSME",
+  buyer: "Indian MSMEs, funded startups, proprietors",
+  enabled: true,
+  categories: ["office.company", "office.it", "commercial"],
+  tags: [
+    "gst_registered",
+    "multi_outlet",
+    "distribution_network",
+    "manufacturing",
+    "export_import",
+    "hiring_team",
+  ],
+  tagDefinitions: {
+    gst_registered: "GST registration, a GSTIN, or GST filing is mentioned.",
+    multi_outlet:
+      "More than one outlet, branch, store, showroom, depot, or office is mentioned.",
+    distribution_network:
+      "The company states that it has its own dealers, distributors, resellers, stockists, wholesalers, or a distribution network. Being a dealer, reseller, or franchisee of another brand does not count.",
+    manufacturing:
+      "The company states that it manufactures, produces, or makes products itself (its own factory, plant, production line, or made-to-order capability). Selling, trading, or reselling another brand's products does not count.",
+    export_import:
+      "Imports, exports, international clients, or overseas markets are mentioned.",
+    hiring_team:
+      "A team, careers page, hiring, employee headcount, or staff page is mentioned.",
+  },
+  tagLabels: {
+    gst_registered: "GST registered",
+    multi_outlet: "Multiple outlets",
+    distribution_network: "Distribution network",
+    manufacturing: "Manufacturing",
+    export_import: "Export/import",
+    hiring_team: "Hiring/growing team",
+  },
+  tagBenefits: {
+    gst_registered: "GST-registered businesses usually need ongoing filing and reconciliation.",
+    multi_outlet: "Multiple outlets increase the need for consolidated books and compliance.",
+    distribution_network: "A dealer/distributor network adds GST, TDS, and reconciliation complexity.",
+    manufacturing: "Manufacturing businesses need inventory, payroll, and cost accounting support.",
+    export_import: "Imports/exports bring foreign-exchange, customs, and GST-refund work.",
+    hiring_team: "A growing team usually means payroll and statutory compliance work.",
+  },
+  tagStrength: {
+    gst_registered: "strong",
+    multi_outlet: "weak",
+    distribution_network: "strong",
+    manufacturing: "strong",
+    export_import: "weak",
+    hiring_team: "weak",
+  },
+  pageRestrictedTags: ["multi_outlet", "distribution_network", "hiring_team"],
+  soloPolicy: "off",
+  soloCap: 50,
+  fitFloor: 40,
+};
+
+const CA_FIRM_SEGMENT: Segment = {
+  id: "ca_firm",
+  label: "CA firm",
+  buyer: "Accounting practices buying white-label capacity",
+  enabled: false,
+  categories: ["office.accountant", "office.tax_advisor", "office.financial_advisor"],
+  tags: [
+    "bookkeeping",
+    "gst_services",
+    "roc_services",
+    "payroll_services",
+    "virtual_cfo",
+    "team_page",
+  ],
+  tenureTag: "team_page",
+  tagDefinitions: {
+    bookkeeping: "Bookkeeping, accounting, or bank reconciliation services are offered.",
+    gst_services: "GST registration, return filing, or GST advisory services are offered.",
+    roc_services: "ROC, company incorporation, or MCA compliance services are offered.",
+    payroll_services: "Payroll processing or salary compliance services are offered.",
+    virtual_cfo: "Virtual CFO, outsourced CFO, or financial advisory services are offered.",
+    team_page: "A team, partners, leadership, or people page or section is present.",
+  },
+  tagLabels: {
+    bookkeeping: "Bookkeeping services",
+    gst_services: "GST services",
+    roc_services: "ROC/compliance services",
+    payroll_services: "Payroll services",
+    virtual_cfo: "Virtual CFO",
+    team_page: "Team/partners page",
+  },
+  tagBenefits: {
+    bookkeeping: "Firms offering bookkeeping often need white-label support for overflow.",
+    gst_services: "GST service providers need specialized compliance capacity.",
+    roc_services: "ROC filings require timely, expert handling.",
+    payroll_services: "Payroll clients need reliable, compliant processing.",
+    virtual_cfo: "Virtual CFOs need deep accounting and advisory backup.",
+    team_page: "A visible team signals capacity for partnership.",
+  },
+  tagStrength: {
+    bookkeeping: "strong",
+    gst_services: "strong",
+    roc_services: "weak",
+    payroll_services: "weak",
+    virtual_cfo: "strong",
+    team_page: "weak",
+  },
+  pageRestrictedTags: [],
+  soloPolicy: "off",
+  soloCap: 50,
+  fitFloor: 40,
+};
+
+const MANUFACTURER_SEGMENT: Segment = {
+  id: "manufacturer_distributor",
+  label: "Manufacturers & traders",
+  buyer: "Manufacturers and traders, pending Kripa confirmation",
+  enabled: true,
+  categories: ["production.factory", "commercial.trade"],
+  tags: ["manufacturing", "distribution", "export_mention", "gst_registered"],
+  tagDefinitions: {
+    manufacturing:
+      "The company states that it manufactures, produces, or makes products itself (its own factory, plant, production line, or made-to-order capability).",
+    distribution:
+      "The company states that it has its own dealers, distributors, resellers, stockists, wholesalers, or a distribution network.",
+    export_mention: "Exports, international clients, or overseas markets are mentioned.",
+    gst_registered: "GST registration, a GSTIN, or GST filing is mentioned.",
+  },
+  tagLabels: {
+    manufacturing: "Manufacturing",
+    distribution: "Distribution network",
+    export_mention: "Exports",
+    gst_registered: "GST registered",
+  },
+  tagBenefits: {
+    manufacturing: "Manufacturers need inventory, costing, and GST compliance.",
+    distribution: "Distributors need TDS, GST, and receivables management.",
+    export_mention: "Exporters need FEMA, customs, and GST refund expertise.",
+    gst_registered: "GST-registered distributors need filing and reconciliation.",
+  },
+  tagStrength: {
+    manufacturing: "strong",
+    distribution: "strong",
+    export_mention: "weak",
+    gst_registered: "weak",
+  },
+  pageRestrictedTags: ["manufacturing", "distribution"],
+  soloPolicy: "off",
+  soloCap: 50,
+  fitFloor: 40,
+};
+
+const MSME_RUBRIC: Rubric = {
+  ...BASE_RUBRIC,
+  serviceFitTagPoints: {
+    gst_registered: 8,
+    multi_outlet: 10,
+    distribution_network: 10,
+    manufacturing: 10,
+    export_import: 7,
+    hiring_team: 5,
+  },
+};
+
+const CA_FIRM_RUBRIC: Rubric = {
+  ...BASE_RUBRIC,
+  serviceFitTagPoints: {
+    bookkeeping: 10,
+    gst_services: 10,
+    roc_services: 8,
+    payroll_services: 8,
+    virtual_cfo: 7,
+    team_page: 7,
+  },
+};
+
+const MANUFACTURER_RUBRIC: Rubric = {
+  ...BASE_RUBRIC,
+  serviceFitTagPoints: {
+    manufacturing: 15,
+    distribution: 15,
+    export_mention: 10,
+    gst_registered: 10,
+  },
+};
+
+const REGISTERED_VERTICALS: Array<{ id: string; label: string; buyer: string; categories: string[] }> = [
+  {
+    id: "pharma",
+    label: "Pharma",
+    buyer: "Pharmacies, chemists, pharma distributors, and medical suppliers",
+    categories: [
+      "healthcare.pharmacy",
+      "commercial.chemist",
+      "commercial.health_and_beauty.medical_supply",
+    ],
+  },
+  {
+    id: "retail",
+    label: "Retail",
+    buyer: "Retail shops, supermarkets, and consumer stores",
+    categories: ["commercial"],
+  },
+  {
+    id: "it_services",
+    label: "IT services",
+    buyer: "IT service providers, software firms, and telecom businesses",
+    categories: ["office.it", "office.telecommunication"],
+  },
+  {
+    id: "healthcare_hospitals",
+    label: "Healthcare & hospitals",
+    buyer: "Clinics, hospitals, and healthcare providers",
+    categories: ["healthcare.hospital", "healthcare.clinic_or_praxis"],
+  },
+  {
+    id: "traders",
+    label: "Traders",
+    buyer: "Traders, wholesalers, and distribution businesses",
+    categories: ["commercial.trade"],
+  },
+  {
+    id: "ngos",
+    label: "NGOs",
+    buyer: "NGOs, charities, foundations, and associations",
+    categories: [
+      "office.non_profit",
+      "office.charity",
+      "office.foundation",
+      "office.association",
+    ],
+  },
+  {
+    id: "construction",
+    label: "Construction",
+    buyer: "Architects, builders, contractors, and building-materials businesses",
+    categories: ["office.architect", "commercial.houseware_and_hardware"],
+  },
+  {
+    id: "real_estate",
+    label: "Real estate",
+    buyer: "Real-estate agents, brokers, and property businesses",
+    categories: ["office.estate_agent"],
+  },
+  {
+    id: "media",
+    label: "Media",
+    buyer: "Media outlets, advertising agencies, and production businesses",
+    categories: ["office.newspaper", "office.advertising_agency", "commercial.video_and_music"],
+  },
+  {
+    id: "finance",
+    label: "Finance",
+    buyer: "Financial services, advisors, and finance companies",
+    categories: ["office.financial", "office.financial_advisor"],
+  },
+  {
+    id: "insurance",
+    label: "Insurance",
+    buyer: "Insurance agents, brokers, and insurers",
+    categories: ["office.insurance"],
+  },
+  {
+    id: "services",
+    label: "Services",
+    buyer: "Local service businesses, consultancies, and staffing firms",
+    categories: ["service", "office.consulting", "office.employment_agency"],
+  },
+];
+
+const VERTICAL_BUSINESS_TYPES = REGISTERED_VERTICALS.map((vertical) =>
+  buildSegmentFromTemplate({
+    id: vertical.id,
+    label: vertical.label,
+    buyer: vertical.buyer,
+    categories: vertical.categories,
+    templateSegment: MSME_SEGMENT,
+    templateRubric: MSME_RUBRIC,
+  }),
+);
+
 export const DEFAULT_SETTINGS_CONFIG: SettingsConfig = {
   segments: [
-    {
-      id: "msme",
-      label: "MSME",
-      buyer: "Indian MSMEs, funded startups, proprietors",
-      enabled: true,
-      categories: ["office.company", "office.it", "commercial"],
-      tags: [
-        "gst_registered",
-        "multi_outlet",
-        "distribution_network",
-        "manufacturing",
-        "export_import",
-        "hiring_team",
-      ],
-      tagDefinitions: {
-        gst_registered: "GST registration, a GSTIN, or GST filing is mentioned.",
-        multi_outlet:
-          "More than one outlet, branch, store, showroom, depot, or office is mentioned.",
-        distribution_network:
-          "The company states that it has its own dealers, distributors, resellers, stockists, wholesalers, or a distribution network. Being a dealer, reseller, or franchisee of another brand does not count.",
-        manufacturing:
-          "The company states that it manufactures, produces, or makes products itself (its own factory, plant, production line, or made-to-order capability). Selling, trading, or reselling another brand's products does not count.",
-        export_import:
-          "Imports, exports, international clients, or overseas markets are mentioned.",
-        hiring_team:
-          "A team, careers page, hiring, employee headcount, or staff page is mentioned.",
-      },
-      tagLabels: {
-        gst_registered: "GST registered",
-        multi_outlet: "Multiple outlets",
-        distribution_network: "Distribution network",
-        manufacturing: "Manufacturing",
-        export_import: "Export/import",
-        hiring_team: "Hiring/growing team",
-      },
-      tagBenefits: {
-        gst_registered: "GST-registered businesses usually need ongoing filing and reconciliation.",
-        multi_outlet: "Multiple outlets increase the need for consolidated books and compliance.",
-        distribution_network: "A dealer/distributor network adds GST, TDS, and reconciliation complexity.",
-        manufacturing: "Manufacturing businesses need inventory, payroll, and cost accounting support.",
-        export_import: "Imports/exports bring foreign-exchange, customs, and GST-refund work.",
-        hiring_team: "A growing team usually means payroll and statutory compliance work.",
-      },
-      tagStrength: {
-        gst_registered: "strong",
-        multi_outlet: "weak",
-        distribution_network: "strong",
-        manufacturing: "strong",
-        export_import: "weak",
-        hiring_team: "weak",
-      },
-      pageRestrictedTags: ["multi_outlet", "distribution_network", "hiring_team"],
-      soloPolicy: "off",
-      soloCap: 50,
-      fitFloor: 40,
-    },
-    {
-      id: "ca_firm",
-      label: "CA firm",
-      buyer: "Accounting practices buying white-label capacity",
-      enabled: false,
-      categories: ["office.accountant", "office.tax_advisor", "office.financial_advisor"],
-      tags: [
-        "bookkeeping",
-        "gst_services",
-        "roc_services",
-        "payroll_services",
-        "virtual_cfo",
-        "team_page",
-      ],
-      tenureTag: "team_page",
-      tagDefinitions: {
-        bookkeeping: "Bookkeeping, accounting, or bank reconciliation services are offered.",
-        gst_services: "GST registration, return filing, or GST advisory services are offered.",
-        roc_services: "ROC, company incorporation, or MCA compliance services are offered.",
-        payroll_services: "Payroll processing or salary compliance services are offered.",
-        virtual_cfo: "Virtual CFO, outsourced CFO, or financial advisory services are offered.",
-        team_page: "A team, partners, leadership, or people page or section is present.",
-      },
-      tagLabels: {
-        bookkeeping: "Bookkeeping services",
-        gst_services: "GST services",
-        roc_services: "ROC/compliance services",
-        payroll_services: "Payroll services",
-        virtual_cfo: "Virtual CFO",
-        team_page: "Team/partners page",
-      },
-      tagBenefits: {
-        bookkeeping: "Firms offering bookkeeping often need white-label support for overflow.",
-        gst_services: "GST service providers need specialized compliance capacity.",
-        roc_services: "ROC filings require timely, expert handling.",
-        payroll_services: "Payroll clients need reliable, compliant processing.",
-        virtual_cfo: "Virtual CFOs need deep accounting and advisory backup.",
-        team_page: "A visible team signals capacity for partnership.",
-      },
-      tagStrength: {
-        bookkeeping: "strong",
-        gst_services: "strong",
-        roc_services: "weak",
-        payroll_services: "weak",
-        virtual_cfo: "strong",
-        team_page: "weak",
-      },
-      pageRestrictedTags: [],
-      soloPolicy: "off",
-      soloCap: 50,
-      fitFloor: 40,
-    },
-    {
-      id: "manufacturer_distributor",
-      label: "Manufacturers & traders",
-      buyer: "Manufacturers and traders, pending Kripa confirmation",
-      enabled: true,
-      categories: ["production.factory", "commercial.trade"],
-      tags: ["manufacturing", "distribution", "export_mention", "gst_registered"],
-      tagDefinitions: {
-        manufacturing:
-          "The company states that it manufactures, produces, or makes products itself (its own factory, plant, production line, or made-to-order capability).",
-        distribution:
-          "The company states that it has its own dealers, distributors, resellers, stockists, wholesalers, or a distribution network.",
-        export_mention: "Exports, international clients, or overseas markets are mentioned.",
-        gst_registered: "GST registration, a GSTIN, or GST filing is mentioned.",
-      },
-      tagLabels: {
-        manufacturing: "Manufacturing",
-        distribution: "Distribution network",
-        export_mention: "Exports",
-        gst_registered: "GST registered",
-      },
-      tagBenefits: {
-        manufacturing: "Manufacturers need inventory, costing, and GST compliance.",
-        distribution: "Distributors need TDS, GST, and receivables management.",
-        export_mention: "Exporters need FEMA, customs, and GST refund expertise.",
-        gst_registered: "GST-registered distributors need filing and reconciliation.",
-      },
-      tagStrength: {
-        manufacturing: "strong",
-        distribution: "strong",
-        export_mention: "weak",
-        gst_registered: "weak",
-      },
-      pageRestrictedTags: ["manufacturing", "distribution"],
-      soloPolicy: "off",
-      soloCap: 50,
-      fitFloor: 40,
-    },
+    MSME_SEGMENT,
+    CA_FIRM_SEGMENT,
+    MANUFACTURER_SEGMENT,
+    ...VERTICAL_BUSINESS_TYPES.map(({ segment }) => segment),
   ],
   rubrics: {
-    msme: {
-      ...BASE_RUBRIC,
-      serviceFitTagPoints: {
-        gst_registered: 8,
-        multi_outlet: 10,
-        distribution_network: 10,
-        manufacturing: 10,
-        export_import: 7,
-        hiring_team: 5,
-      },
-    },
-    ca_firm: {
-      ...BASE_RUBRIC,
-      serviceFitTagPoints: {
-        bookkeeping: 10,
-        gst_services: 10,
-        roc_services: 8,
-        payroll_services: 8,
-        virtual_cfo: 7,
-        team_page: 7,
-      },
-    },
-    manufacturer_distributor: {
-      ...BASE_RUBRIC,
-      serviceFitTagPoints: {
-        manufacturing: 15,
-        distribution: 15,
-        export_mention: 10,
-        gst_registered: 10,
-      },
-    },
+    msme: MSME_RUBRIC,
+    ca_firm: CA_FIRM_RUBRIC,
+    manufacturer_distributor: MANUFACTURER_RUBRIC,
+    ...Object.fromEntries(VERTICAL_BUSINESS_TYPES.map(({ segment, rubric }) => [segment.id, rubric])),
   },
   retention: BASE_RETENTION,
   discovery: DISCOVERY_DEFAULTS,

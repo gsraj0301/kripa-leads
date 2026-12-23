@@ -78,7 +78,8 @@ curl -sf "${BASE}/api/segments" | node -e '
 let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{
   const j=JSON.parse(s);
   const ids=j.segments.map(x=>x.id);
-  if(ids.join(",")!=="msme,manufacturer_distributor") throw new Error("expected msme and manufacturers & traders, got "+ids.join(","));
+  const expected="msme,manufacturer_distributor,pharma,retail,it_services,healthcare_hospitals,traders,ngos,construction,real_estate,media,finance,insurance,services";
+  if(ids.join(",")!==expected) throw new Error("unexpected enabled segments: "+ids.join(","));
   console.log("enabled segments:", ids.join(","));
 });'
 
@@ -143,6 +144,27 @@ CODE=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'content-type: applicat
 CODE=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'content-type: application/json' \
   -d '{"areaText":"","segmentIds":[]}' "${BASE}/api/runs")
 [[ "$CODE" == "400" ]] || { echo "expected 400 for invalid run input, got $CODE" >&2; exit 1; }
+
+echo "==> checking cross-run review queue"
+curl -sf "${BASE}/api/review/prospects" | node -e '
+let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{
+  const j=JSON.parse(s);
+  if(j.prospects.length!==2) throw new Error("expected 2 reviewable prospects across runs, got "+j.prospects.length);
+  if(j.prospects.some(p=>p.status==="raw")) throw new Error("raw prospect leaked into review queue");
+  const p=j.prospects.find(x=>x.id==="smoke-prospect");
+  if(!p || p.runAreaText!=="Chennai" || p.runMode!=="full") throw new Error("missing run context in review queue");
+  console.log("cross-run review queue ok");
+});'
+
+curl -sf "${BASE}/api/review/prospects?status=scored&manual=0" | node -e '
+let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{
+  const j=JSON.parse(s);
+  if(j.prospects.length!==1 || j.prospects[0].id!=="smoke-prospect") throw new Error("review queue filter failed");
+  console.log("cross-run review filter ok");
+});'
+
+CODE=$(curl -s -o /dev/null -w '%{http_code}' "${BASE}/api/review/prospects?status=bogus")
+[[ "$CODE" == "400" ]] || { echo "expected 400 for invalid cross-run status filter, got $CODE" >&2; exit 1; }
 
 echo "==> checking review routes"
 curl -sf "${BASE}/api/runs/smoke-run/prospects?status=scored" | node -e '

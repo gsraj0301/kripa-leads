@@ -31,9 +31,8 @@ export function NewRunPage() {
   const [geocodeCredits, setGeocodeCredits] = useState(0);
   const [candidates, setCandidates] = useState<GeocodeCandidate[]>([]);
   const [selectedPlaceId, setSelectedPlaceId] = useState("");
-  const [segmentIds, setSegmentIds] = useState<string[]>(() =>
-    settings.segments.filter((segment) => segment.enabled).map((segment) => segment.id),
-  );
+  const [segmentIds, setSegmentIds] = useState<string[]>([]);
+  const [typeSearch, setTypeSearch] = useState("");
   const [includeDelivered, setIncludeDelivered] = useState(false);
   const [runMode, setRunMode] = useState<RunMode>(fullAvailable ? "full" : "demo");
   const [queueIfInsufficient, setQueueIfInsufficient] = useState(false);
@@ -57,7 +56,28 @@ export function NewRunPage() {
   }, [refreshUsage]);
 
   const enabledSegments = settings.segments.filter((segment) => segment.enabled);
+  const filteredSegments = enabledSegments.filter((segment) => {
+    const query = typeSearch.trim().toLowerCase();
+    if (!query) return true;
+    return (
+      segment.label.toLowerCase().includes(query) ||
+      segment.buyer.toLowerCase().includes(query) ||
+      segment.id.toLowerCase().includes(query) ||
+      segment.categories.some((category) => category.toLowerCase().includes(query))
+    );
+  });
   const selectedSegments = enabledSegments.filter((segment) => segmentIds.includes(segment.id));
+  const overlappingCategories = useMemo(() => {
+    const owners = new Map<string, string[]>();
+    for (const segment of selectedSegments) {
+      for (const category of segment.categories) {
+        const current = owners.get(category) ?? [];
+        current.push(segment.label);
+        owners.set(category, current);
+      }
+    }
+    return [...owners.entries()].filter(([, labels]) => labels.length > 1);
+  }, [selectedSegments]);
   const selectedCandidate = candidates.find((candidate) => candidate.placeId === selectedPlaceId);
   const isDemo = runMode === "demo";
   const modeAvailable = isDemo ? demoAvailable : fullAvailable;
@@ -131,6 +151,14 @@ export function NewRunPage() {
     setSegmentIds((current) =>
       current.includes(id) ? current.filter((value) => value !== id) : [...current, id],
     );
+  };
+
+  const selectAllSegments = () => {
+    setSegmentIds(enabledSegments.map((segment) => segment.id));
+  };
+
+  const clearSegments = () => {
+    setSegmentIds([]);
   };
 
   const createPlan = async () => {
@@ -294,8 +322,41 @@ export function NewRunPage() {
             Select one or more business types. You can change this for every run.
           </p>
 
-          <div className="mt-4 space-y-2">
-            {enabledSegments.map((segment) => (
+          <div className="mt-4 flex flex-wrap items-center gap-2">
+            <label className="min-w-[14rem] flex-1">
+              <span className="sr-only">Search business types</span>
+              <input
+                className="input"
+                value={typeSearch}
+                onChange={(event) => setTypeSearch(event.target.value)}
+                placeholder="Search business types, categories, or customers"
+              />
+            </label>
+            <button type="button" className="btn btn-ghost btn-sm" onClick={selectAllSegments}>
+              Select all
+            </button>
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              onClick={clearSegments}
+              disabled={segmentIds.length === 0}
+            >
+              Clear
+            </button>
+          </div>
+          <p className="mt-2 text-xs text-[color:var(--text-dim)]">
+            {selectedSegments.length} of {enabledSegments.length} enabled type
+            {enabledSegments.length === 1 ? "" : "s"} selected. Nothing is selected by default.
+          </p>
+
+          <div className="mt-3 max-h-[24rem] space-y-2 overflow-y-auto pr-1">
+            {filteredSegments.length === 0 && (
+              <div className="rounded-s border border-[color:var(--rule)] bg-[var(--surface-2)] p-4 text-sm text-[color:var(--text-dim)]">
+                No enabled business types match “{typeSearch.trim()}”. Clear the search or ask an admin to add
+                the type in Settings.
+              </div>
+            )}
+            {filteredSegments.map((segment) => (
               <label
                 key={segment.id}
                 className={`choice-row ${segmentIds.includes(segment.id) ? "choice-row-selected" : ""}`}
@@ -305,13 +366,35 @@ export function NewRunPage() {
                   checked={segmentIds.includes(segment.id)}
                   onChange={() => toggleSegment(segment.id)}
                 />
-                <span>
+                <span className="min-w-0">
                   <span className="block font-medium">{segment.label}</span>
                   <span className="block text-xs text-[color:var(--text-dim)]">{segment.buyer}</span>
+                  <span className="mt-1 flex flex-wrap gap-1">
+                    {segment.categories.map((category) => (
+                      <span
+                        key={category}
+                        className="rounded bg-[var(--surface-2)] px-1.5 py-0.5 font-mono text-[11px] text-[color:var(--text-dim)]"
+                      >
+                        {category}
+                      </span>
+                    ))}
+                  </span>
                 </span>
               </label>
             ))}
           </div>
+
+          {overlappingCategories.length > 0 && (
+            <div className="msg msg-info mt-4" role="status">
+              Some selected types share category keys, so the first selected matching type owns a shared
+              prospect:{" "}
+              {overlappingCategories
+                .slice(0, 4)
+                .map(([category, labels]) => `${category} (${[...new Set(labels)].join(" / ")})`)
+                .join("; ")}
+              {overlappingCategories.length > 4 ? "; …" : ""}.
+            </div>
+          )}
 
           <details className="mt-5">
             <summary className="cursor-pointer text-sm font-medium">Advanced options</summary>

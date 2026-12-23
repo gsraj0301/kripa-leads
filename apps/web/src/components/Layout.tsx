@@ -9,17 +9,22 @@ export function Layout() {
     <div className="min-h-screen flex flex-col">
       <nav className="navbar" aria-label="Main navigation">
         <div className="navbar-inner app-nav-inner">
-          <Link to="/" className="navbar-brand" aria-label="Kripa Leads home">
+          <Link to={isAdmin ? "/" : "/review"} className="navbar-brand" aria-label="Kripa Leads home">
             <span className="navbar-brand-mark">Kripa Leads</span>
             <span className="navbar-brand-desc">Discovery &amp; qualification</span>
           </Link>
 
           <div className="app-nav-links">
-            <NavLink to="/" end>
-              Dashboard
-            </NavLink>
-            <NavLink to="/runs/new">New run</NavLink>
-            <NavLink to="/runs">Runs</NavLink>
+            {isAdmin && (
+              <>
+                <NavLink to="/" end>
+                  Dashboard
+                </NavLink>
+                <NavLink to="/runs/new">New run</NavLink>
+                <NavLink to="/runs">Runs</NavLink>
+              </>
+            )}
+            <NavLink to="/review">Review</NavLink>
             {isAdmin && <NavLink to="/settings">Settings</NavLink>}
           </div>
 

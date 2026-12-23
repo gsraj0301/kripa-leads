@@ -4,6 +4,7 @@ import {
   getRun,
   insertEvent,
   listEventsByRun,
+  listReviewProspects,
   setProspectStatus,
   summarizeReview,
   summarizeScoring,
@@ -14,17 +15,21 @@ import {
   type ProspectContactUpdate,
 } from "@kripa/db";
 import {
+  REVIEWABLE_STATUSES,
   ProspectContactPatchSchema,
   ReviewActionSchema,
   ReviewNoteSchema,
+  isReviewableStatus,
   nextReviewStatus,
   scoreDerivedStatus,
   type EventsResponse,
   type ProspectResponse,
+  type ReviewProspectListResponse,
   websiteDomain,
 } from "@kripa/shared";
 import type { AppEnv } from "../env";
 import { HttpError } from "../http";
+import { isAdminActor, requireAdmin } from "../auth";
 
 export const reviewRoutes = new Hono<AppEnv>();
 
@@ -82,10 +87,31 @@ async function refreshReviewCounts(db: D1Database, runId: string): Promise<void>
   });
 }
 
+reviewRoutes.get("/review/prospects", async (c) => {
+  const statusParam = c.req.query("status");
+  const statuses = statusParam
+    ? [...new Set(statusParam.split(",").map((value) => value.trim()).filter(Boolean))]
+    : [];
+  for (const status of statuses) {
+    if (!isReviewableStatus(status)) {
+      throw new HttpError(400, "invalid_status", `Unknown review status: ${status}.`);
+    }
+  }
+  const manual = c.req.query("manual") === "1";
+  const prospects = await listReviewProspects(c.env.DB, {
+    statuses: statuses.length > 0 ? statuses : [...REVIEWABLE_STATUSES],
+    needsManualContactResearch: manual,
+  });
+  return c.json({ prospects } satisfies ReviewProspectListResponse);
+});
+
 reviewRoutes.get("/runs/:id/events", async (c) => {
+  const prospectId = c.req.query("prospectId");
+  if (!prospectId && !isAdminActor(c.env, c.get("actor"))) {
+    throw new HttpError(403, "admin_required", "Only an admin can view all run events.");
+  }
   const run = await getRun(c.env.DB, c.req.param("id"));
   if (!run) throw new HttpError(404, "not_found", "Run not found.");
-  const prospectId = c.req.query("prospectId");
   const events = await listEventsByRun(c.env.DB, run.id);
   const filtered = prospectId
     ? events.filter((event) => event.prospectId === prospectId)
@@ -161,7 +187,7 @@ reviewRoutes.patch("/runs/:id/prospects/:prospectId", async (c) => {
   return c.json({ prospect: updated } satisfies ProspectResponse);
 });
 
-reviewRoutes.post("/runs/:id/prospects/:prospectId/:action", async (c) => {
+reviewRoutes.post("/runs/:id/prospects/:prospectId/:action", requireAdmin, async (c) => {
   const action = ReviewActionSchema.safeParse(c.req.param("action"));
   if (!action.success) {
     throw new HttpError(400, "invalid_action", "Action must be approve, reject, or reset.");

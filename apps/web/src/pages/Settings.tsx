@@ -1,11 +1,30 @@
 import { useEffect, useState } from "react";
-import type { Settings, SettingsConfig, SettingsResponse } from "@kripa/shared";
+import {
+  buildSegmentFromTemplate,
+  isValidGeoapifyCategory,
+  normalizeGeoapifyCategories,
+  parseGeoapifyCategoryInput,
+  uniqueSegmentId,
+  type Settings,
+  type SettingsConfig,
+  type SettingsResponse,
+} from "@kripa/shared";
 import { useAppData } from "../context";
 import { apiJson, formatDate } from "../helpers";
 import { Modal } from "../components/Modal";
 import { Link } from "react-router-dom";
 
 type Feedback = { tone: "info" | "ok" | "error"; text: string } | null;
+
+type BusinessTypeForm = {
+  mode: "create" | "edit";
+  id: string;
+  label: string;
+  buyer: string;
+  categoriesText: string;
+  templateId: string;
+  fitFloor: number;
+};
 
 function configOf(settings: Settings): SettingsConfig {
   return {
@@ -32,6 +51,8 @@ export function SettingsPage() {
   const [saving, setSaving] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<Feedback>(null);
   const [confirmOpen, setConfirmOpen] = useState(false);
+  const [typeForm, setTypeForm] = useState<BusinessTypeForm | null>(null);
+  const [typeError, setTypeError] = useState<string | null>(null);
 
   useEffect(() => {
     setDraft(settings);
@@ -63,6 +84,122 @@ export function SettingsPage() {
         segment.id === id ? { ...segment, enabled } : segment,
       ),
     }));
+  };
+
+  const openCreateType = () => {
+    const templateId = draft.segments.find((segment) => segment.id === "msme")?.id ?? draft.segments[0]?.id ?? "";
+    setTypeError(null);
+    setTypeForm({
+      mode: "create",
+      id: "",
+      label: "",
+      buyer: "",
+      categoriesText: "",
+      templateId,
+      fitFloor: draft.segments.find((segment) => segment.id === templateId)?.fitFloor ?? 40,
+    });
+  };
+
+  const openEditType = (segment: (typeof draft.segments)[number]) => {
+    setTypeError(null);
+    setTypeForm({
+      mode: "edit",
+      id: segment.id,
+      label: segment.label,
+      buyer: segment.buyer,
+      categoriesText: segment.categories.join(", "),
+      templateId: "msme",
+      fitFloor: segment.fitFloor,
+    });
+  };
+
+  const parsedTypeCategories = typeForm ? parseGeoapifyCategoryInput(typeForm.categoriesText) : [];
+  const invalidTypeCategories = typeForm
+    ? typeForm.categoriesText
+        .split(/[\s,]+/)
+        .map((value) => value.trim().toLowerCase())
+        .filter((value) => value && !isValidGeoapifyCategory(value))
+    : [];
+  const previewTypeId = typeForm
+    ? typeForm.mode === "create"
+      ? uniqueSegmentId(
+          typeForm.label,
+          draft.segments.map((segment) => segment.id),
+        )
+      : typeForm.id
+    : "";
+  const overlappingTypes = typeForm
+    ? draft.segments.filter(
+        (segment) =>
+          segment.id !== previewTypeId &&
+          segment.categories.some((category) => parsedTypeCategories.includes(category)),
+      )
+    : [];
+
+  const saveBusinessType = () => {
+    if (!typeForm) return;
+    const label = typeForm.label.trim();
+    const buyer = typeForm.buyer.trim();
+    const categories = normalizeGeoapifyCategories(parsedTypeCategories);
+    if (!label) {
+      setTypeError("Enter a business type name.");
+      return;
+    }
+    if (!buyer) {
+      setTypeError("Describe the businesses this type should find.");
+      return;
+    }
+    if (categories.length === 0) {
+      setTypeError("Add at least one Geoapify category key.");
+      return;
+    }
+    if (invalidTypeCategories.length > 0) {
+      setTypeError(`Invalid category key: ${invalidTypeCategories[0]}. Use keys like commercial.trade.`);
+      return;
+    }
+    if (typeForm.mode === "create") {
+      const templateSegment =
+        draft.segments.find((segment) => segment.id === typeForm.templateId) ?? draft.segments[0];
+      const templateRubric = templateSegment ? draft.rubrics[templateSegment.id] : undefined;
+      if (!templateSegment || !templateRubric) {
+        setTypeError("Choose a template with a scoring profile.");
+        return;
+      }
+      try {
+        const built = buildSegmentFromTemplate({
+          label,
+          buyer,
+          categories,
+          fitFloor: typeForm.fitFloor,
+          templateSegment,
+          templateRubric,
+          existingIds: draft.segments.map((segment) => segment.id),
+        });
+        setDraft((current) => ({
+          ...current,
+          segments: [...current.segments, built.segment],
+          rubrics: { ...current.rubrics, [built.segment.id]: built.rubric },
+        }));
+      } catch (error) {
+        setTypeError(error instanceof Error ? error.message : "Could not add the business type.");
+        return;
+      }
+    } else {
+      setDraft((current) => ({
+        ...current,
+        segments: current.segments.map((segment) =>
+          segment.id === typeForm.id
+            ? { ...segment, label, buyer, categories, fitFloor: typeForm.fitFloor }
+            : segment,
+        ),
+      }));
+    }
+    setTypeForm(null);
+    setTypeError(null);
+    setFeedback({
+      tone: "info",
+      text: "Business type updated in this draft. Save changes below to publish it.",
+    });
   };
 
   const save = async () => {
@@ -163,20 +300,34 @@ export function SettingsPage() {
       </section>
 
       <section className="card p-5">
-        <h2 className="text-lg font-semibold">Business types</h2>
-        <p className="mt-1 text-sm text-[color:var(--text-dim)]">
-          Turn a business type on or off for new runs. At least one must stay on.
-        </p>
-        <div className="mt-4 space-y-2">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 className="text-lg font-semibold">Business types</h2>
+            <p className="mt-1 text-sm text-[color:var(--text-dim)]">
+              Turn a business type on or off for new runs, or add a custom type from a scoring template. At least
+              one must stay on.
+            </p>
+          </div>
+          <button type="button" className="btn btn-gold btn-sm" onClick={openCreateType}>
+            Add business type
+          </button>
+        </div>
+        <div className="mt-4 max-h-[30rem] space-y-2 overflow-y-auto pr-1">
           {draft.segments.map((segment) => (
-            <label key={segment.id} className="choice-row">
+            <div key={segment.id} className="choice-row">
               <input
                 type="checkbox"
+                aria-label={`Enable ${segment.label}`}
                 checked={segment.enabled}
                 onChange={(event) => setSegmentEnabled(segment.id, event.target.checked)}
+                className="mt-1"
               />
-              <span>
-                <span className="block font-medium">{segment.label}</span>
+              <span className="min-w-0 flex-1">
+                <span className="flex flex-wrap items-baseline gap-2">
+                  <span className="font-medium">{segment.label}</span>
+                  <span className="font-mono text-[11px] text-[color:var(--text-dim)]">{segment.id}</span>
+                  {!segment.enabled && <span className="chip chip-neutral">Disabled</span>}
+                </span>
                 <span className="block text-xs text-[color:var(--text-dim)]">{segment.buyer}</span>
                 <span className="mt-1 flex flex-wrap gap-1">
                   {segment.categories.map((category) => (
@@ -189,7 +340,10 @@ export function SettingsPage() {
                   ))}
                 </span>
               </span>
-            </label>
+              <button type="button" className="btn btn-ghost btn-sm" onClick={() => openEditType(segment)}>
+                Edit
+              </button>
+            </div>
           ))}
         </div>
       </section>
@@ -430,6 +584,173 @@ export function SettingsPage() {
             </p>
           )}
         </div>
+      </Modal>
+
+      <Modal
+        open={typeForm !== null}
+        title={typeForm?.mode === "create" ? "Add a business type" : "Edit business type"}
+        subtitle="Business types use a cloned tag and scoring profile. Historical runs keep their existing snapshots."
+        onClose={() => {
+          setTypeForm(null);
+          setTypeError(null);
+        }}
+        wide
+        footer={
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              onClick={() => {
+                setTypeForm(null);
+                setTypeError(null);
+              }}
+            >
+              Cancel
+            </button>
+            <button type="button" className="btn btn-gold btn-sm" onClick={saveBusinessType}>
+              {typeForm?.mode === "create" ? "Add to draft" : "Update draft"}
+            </button>
+          </div>
+        }
+      >
+        {typeForm && (
+          <div className="space-y-4">
+            {typeError && (
+              <div className="msg msg-error" role="alert">
+                {typeError}
+              </div>
+            )}
+            <div className="grid gap-4 sm:grid-cols-2">
+              <label className="field">
+                <span>Business type name</span>
+                <input
+                  className="input"
+                  value={typeForm.label}
+                  onChange={(event) =>
+                    setTypeForm((current) => (current ? { ...current, label: event.target.value } : current))
+                  }
+                  placeholder="For example: Hotels & hospitality"
+                  autoFocus
+                />
+              </label>
+              <label className="field">
+                <span>Type ID</span>
+                <input className="input font-mono" value={previewTypeId} disabled readOnly />
+                <span className="mt-1 block text-xs text-[color:var(--text-dim)]">
+                  {typeForm.mode === "create"
+                    ? "Generated from the name. IDs cannot be changed later."
+                    : "IDs are immutable so prior runs stay linked."}
+                </span>
+              </label>
+            </div>
+            <label className="field">
+              <span>Who is the buyer?</span>
+              <input
+                className="input"
+                value={typeForm.buyer}
+                onChange={(event) =>
+                  setTypeForm((current) => (current ? { ...current, buyer: event.target.value } : current))
+                }
+                placeholder="Describe the businesses this type should find"
+              />
+            </label>
+            <label className="field">
+              <span>Geoapify category keys</span>
+              <textarea
+                className="input min-h-[5rem]"
+                value={typeForm.categoriesText}
+                onChange={(event) =>
+                  setTypeForm((current) =>
+                    current ? { ...current, categoriesText: event.target.value } : current,
+                  )
+                }
+                placeholder="commercial.hotel, commercial.restaurant"
+              />
+              <span className="mt-1 block text-xs text-[color:var(--text-dim)]">
+                Comma- or space-separated category keys. Matching places are discovered with these categories.
+              </span>
+            </label>
+            {invalidTypeCategories.length > 0 && (
+              <div className="msg msg-warn" role="status">
+                Invalid keys: {invalidTypeCategories.join(", ")}. Use lowercase Geoapify keys such as
+                commercial.trade.
+              </div>
+            )}
+            {typeForm.mode === "create" && (
+              <div className="grid gap-4 sm:grid-cols-2">
+                <label className="field">
+                  <span>Scoring template</span>
+                  <select
+                    className="input"
+                    value={typeForm.templateId}
+                    onChange={(event) => {
+                      const templateId = event.target.value;
+                      const template = draft.segments.find((segment) => segment.id === templateId);
+                      setTypeForm((current) =>
+                        current
+                          ? {
+                              ...current,
+                              templateId,
+                              fitFloor: template?.fitFloor ?? current.fitFloor,
+                            }
+                          : current,
+                      );
+                    }}
+                  >
+                    {draft.segments
+                      .filter((segment) => draft.rubrics[segment.id])
+                      .map((segment) => (
+                        <option key={segment.id} value={segment.id}>
+                          {segment.label}
+                        </option>
+                      ))}
+                  </select>
+                  <span className="mt-1 block text-xs text-[color:var(--text-dim)]">
+                    Clones this type&apos;s tags, weights, and scoring rules for the new type.
+                  </span>
+                </label>
+                <label className="field">
+                  <span>Fit floor</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={100}
+                    className="input"
+                    value={typeForm.fitFloor}
+                    onChange={(event) =>
+                      setTypeForm((current) =>
+                        current ? { ...current, fitFloor: Number(event.target.value) } : current,
+                      )
+                    }
+                  />
+                </label>
+              </div>
+            )}
+            {typeForm.mode === "edit" && (
+              <label className="field max-w-xs">
+                <span>Fit floor</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={100}
+                  className="input"
+                  value={typeForm.fitFloor}
+                  onChange={(event) =>
+                    setTypeForm((current) =>
+                      current ? { ...current, fitFloor: Number(event.target.value) } : current,
+                    )
+                  }
+                />
+              </label>
+            )}
+            {overlappingTypes.length > 0 && (
+              <div className="msg msg-info" role="status">
+                Shares category keys with {overlappingTypes.map((segment) => segment.label).join(", ")}. If both
+                are selected in a run, the first matching type owns each prospect.
+              </div>
+            )}
+          </div>
+        )}
       </Modal>
     </div>
   );

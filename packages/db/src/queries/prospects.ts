@@ -1,4 +1,4 @@
-import { ProspectSchema, type Prospect } from "@kripa/shared";
+import { ProspectSchema, type Prospect, type ReviewProspect } from "@kripa/shared";
 import type { ProspectRow } from "../types";
 import { jsonText, newId, nowIso, parseJson } from "../util";
 
@@ -350,6 +350,53 @@ export async function listProspectsForReview(
     .bind(...binds)
     .all<ProspectRow>();
   return rows.results.map(toProspect);
+}
+
+
+interface ReviewProspectRow extends ProspectRow {
+  run_area_text: string;
+  run_resolved_label: string | null;
+  run_mode: string;
+  run_status: string;
+  run_created_at: string;
+}
+
+export async function listReviewProspects(
+  db: D1Database,
+  filter: ProspectReviewFilter = {},
+): Promise<ReviewProspect[]> {
+  const clauses: string[] = [];
+  const binds: (string | number | null)[] = [];
+  const statuses = filter.statuses ?? [];
+  if (statuses.length > 0) {
+    clauses.push(`p.status IN (${statuses.map(() => "?").join(", ")})`);
+    binds.push(...statuses);
+  }
+  if (filter.needsManualContactResearch) {
+    clauses.push("p.needs_manual_contact_research = 1");
+  }
+  const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+  const rows = await db
+    .prepare(
+      `SELECT p.*, r.area_text AS run_area_text, r.resolved_label AS run_resolved_label,
+              r.mode AS run_mode, r.status AS run_status, r.created_at AS run_created_at
+         FROM prospects p
+         JOIN runs r ON r.id = p.run_id
+         ${where}
+        ORDER BY CASE WHEN p.fit_score IS NULL THEN 1 ELSE 0 END,
+                 p.fit_score DESC, p.contactability_score DESC, p.created_at DESC
+        LIMIT 500`,
+    )
+    .bind(...binds)
+    .all<ReviewProspectRow>();
+  return rows.results.map((row) => ({
+    ...toProspect(row),
+    runAreaText: row.run_area_text,
+    runResolvedLabel: row.run_resolved_label,
+    runMode: row.run_mode === "demo" ? "demo" : "full",
+    runStatus: row.run_status,
+    runCreatedAt: row.run_created_at,
+  }));
 }
 
 export interface ProspectContactUpdate {

@@ -4,6 +4,7 @@ import {
   ProspectStatusSchema,
   REVIEWABLE_STATUSES,
   ReviewNoteSchema,
+  ReviewProspectSchema,
   nextReviewStatus,
   scoreDerivedStatus,
 } from "@kripa/shared";
@@ -93,6 +94,52 @@ describe("ProspectContactPatchSchema", () => {
 
   it("rejects an invalid website", () => {
     expect(ProspectContactPatchSchema.safeParse({ website: "not a url" }).success).toBe(false);
+  });
+});
+
+describe("ReviewProspectSchema", () => {
+  it("adds cross-run context to a prospect row", () => {
+    const now = "2026-11-21T10:00:00.000Z";
+    const parsed = ReviewProspectSchema.parse({
+      id: "smoke-prospect",
+      runId: "smoke-run",
+      segmentId: "msme",
+      source: "geoapify",
+      sourceId: null,
+      category: null,
+      companyKey: "smoke.example",
+      name: "Smoke Example Pvt Ltd",
+      website: "https://smoke.example/",
+      phone: "+919876543210",
+      email: "info@smoke.example",
+      address: null,
+      city: "Chennai",
+      state: null,
+      postcode: null,
+      latitude: null,
+      longitude: null,
+      fitScore: 55,
+      fitBand: "low",
+      contactabilityScore: 70,
+      contactabilityBand: "high",
+      tags: {},
+      facts: {},
+      raw: {},
+      scoreExplain: {},
+      needsManualContactResearch: false,
+      provenance: {},
+      enrichment: {},
+      status: "scored",
+      createdAt: now,
+      updatedAt: now,
+      runAreaText: "Chennai",
+      runResolvedLabel: "Chennai, TN, India",
+      runMode: "full",
+      runStatus: "completed",
+      runCreatedAt: now,
+    });
+    expect(parsed.runAreaText).toBe("Chennai");
+    expect(parsed.runMode).toBe("full");
   });
 });
 

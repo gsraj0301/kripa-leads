@@ -178,7 +178,7 @@ async function planBoundary(input: {
   };
 }
 
-runRoutes.post("/geocode", async (c) => {
+runRoutes.post("/geocode", requireAdmin, async (c) => {
   const body = GeocodeRequestSchema.parse(await c.req.json());
   const settings = await ensureSettings(c.env.DB);
   const apiKey = c.env.GEOAPIFY_API_KEY?.trim();
@@ -240,12 +240,12 @@ runRoutes.post("/geocode", async (c) => {
   }
 });
 
-runRoutes.get("/runs", async (c) => {
+runRoutes.get("/runs", requireAdmin, async (c) => {
   const runs = await listRuns(c.env.DB);
   return c.json({ runs } satisfies RunListResponse);
 });
 
-runRoutes.post("/runs", async (c) => {
+runRoutes.post("/runs", requireAdmin, async (c) => {
   const body = RunCreateSchema.parse(await c.req.json());
   const settings = await ensureSettings(c.env.DB);
   const requested = [...new Set(body.segmentIds)];
@@ -484,13 +484,13 @@ runRoutes.post("/runs", async (c) => {
   return c.json({ run } satisfies RunResponse, 201);
 });
 
-runRoutes.get("/runs/:id", async (c) => {
+runRoutes.get("/runs/:id", requireAdmin, async (c) => {
   const run = await getRun(c.env.DB, c.req.param("id"));
   if (!run) throw new HttpError(404, "not_found", "Run not found.");
   return c.json({ run } satisfies RunResponse);
 });
 
-runRoutes.get("/runs/:id/prospects", async (c) => {
+runRoutes.get("/runs/:id/prospects", requireAdmin, async (c) => {
   const run = await getRun(c.env.DB, c.req.param("id"));
   if (!run) throw new HttpError(404, "not_found", "Run not found.");
 
@@ -517,7 +517,7 @@ runRoutes.get("/runs/:id/prospects", async (c) => {
   return c.json({ prospects } satisfies ProspectListResponse);
 });
 
-runRoutes.post("/runs/:id/start", async (c) => {
+runRoutes.post("/runs/:id/start", requireAdmin, async (c) => {
   const run = await getRun(c.env.DB, c.req.param("id"));
   if (!run) throw new HttpError(404, "not_found", "Run not found.");
   if (run.status !== "planned") {
@@ -635,7 +635,7 @@ runRoutes.post("/runs/:id/start", async (c) => {
   return c.json({ run: started } satisfies RunResponse, 202);
 });
 
-runRoutes.post("/runs/:id/cancel", async (c) => {
+runRoutes.post("/runs/:id/cancel", requireAdmin, async (c) => {
   const run = await getRun(c.env.DB, c.req.param("id"));
   if (!run) throw new HttpError(404, "not_found", "Run not found.");
   if (run.status !== "queued" && run.status !== "planned") {

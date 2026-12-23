@@ -1,7 +1,7 @@
 # PLAN — Kripa Lead Discovery and Qualification
 
-Status: M1–M7 plus budget hardening deployed at `leads.kripa.tech` (Worker version `ac83818f-eff4-412c-a024-66246a4f79cf`). Migrations `0001`–`0009` applied remotely. Settings config v8 enables Full (default, 9,500 external-subrequest budget), Demo (selectable, ≤45), and admin-gated Excel exports. Excel exports remain provisional pending Kripa sign-off.
-Last updated: 2026-12-22.
+Status: M1–M7 plus budget hardening deployed at `leads.kripa.tech` (Worker version `ac83818f-eff4-412c-a024-66246a4f79cf`). Migrations `0001`–`0009` applied remotely. Settings config v8 enables Full (default, 9,500 external-subrequest budget), Demo (selectable, ≤45), and admin-gated Excel exports. Excel exports remain provisional pending Kripa sign-off. Handed over to Kripa Associates on 2026-12-23 for live lead discovery and qualification; Cloudflare Access One-time PIN sign-in verified for `rgoutham@kripa.tech`. Local implementation adds 12 industry verticals plus admin-created custom business types, and an admin-only planning/run/approval flow with a cross-run reviewer Review queue; migration `0010_business_types.sql` is pending remote apply/deploy.
+Last updated: 2026-12-23.
 
 ## 1. Objective
 
@@ -239,7 +239,7 @@ On export, server records `exports`, upserts `deliveries`, and sets `run.status 
 
 Cloudflare Access in front of `leads.kripa.tech`. One-time PIN for the initial user set; no external IdP. The Worker validates `Cf-Access-Jwt-Assertion` with `jose` against `https://<team>.cloudflareaccess.com/cdn-cgi/access/certs`, checking issuer and `CF_ACCESS_AUD`. `ctx.access` is not used because static assets are served by the same Worker. Every mutation records `actor_email` from the verified JWT.
 
-Roles: `ADMIN_EMAILS` (comma-separated Worker var, lowercase match; currently `rgoutham@kripa.tech,surya@kripa.tech,gsurya@swasthicomputers.com`) grants admin. Admins mutate/approve settings and download exports; reviewers (any other authenticated Access user) can plan/start runs, review/edit contacts, approve/reject/reset, and preview exports. `/api/me` returns `{ actor, role, logoutUrl }`. Settings page is hidden from reviewers and admin-only routes enforced with `requireAdmin`. Security headers are set on all responses (`nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy`, `Permissions-Policy`). Cloudflare Access application policy must still allow each intended Kripa staff email manually.
+Roles: `ADMIN_EMAILS` (comma-separated Worker var, lowercase match; currently `rgoutham@kripa.tech,surya@kripa.tech,gsurya@swasthicomputers.com`) grants admin. Admins plan/start/cancel runs, inspect all runs/detail/usage, mutate/approve settings and custom business types, approve/reject/reset prospects, and download exports. Reviewers (any other authenticated Access user) only get the cross-run Review queue (`/api/review/prospects`, `/review`), contact editing, research-flag toggle, and prospect-scoped history; reviewer UI redirects admin pages to `/review`. `/api/me` returns `{ actor, role, logoutUrl }`. Admin-only routes are enforced with `requireAdmin`. Security headers are set on all responses (`nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy`, `Permissions-Policy`). Cloudflare Access application policy must still allow each intended Kripa staff email manually.
 
 ## 12. Retention, privacy, legal
 
@@ -346,7 +346,7 @@ Implemented and deployed:
 - Contact editing: `PATCH /api/runs/:id/prospects/:prospectId` updates phone, email, website, or the manual-research flag. Edits are rejected if they would leave the prospect with no contact channel, an invalid email, a non-http(s) website, or a phone outside 6-15 digits. A `prospect_edited` event records before/after values.
 - Human review: `POST /api/runs/:id/prospects/:prospectId/approve|reject|reset`. `approve` sets status `qualified` (human-only; requires a note when approving a `not_scored` prospect), `reject` sets `rejected` and writes the prospect domain to `do_not_contact` with a reason, and `reset` returns a reviewed prospect to its score-derived status (`scored`, `below_floor`, or `not_scored`). Events: `prospect_qualified`, `prospect_rejected`, `prospect_review_reset`.
 - Run counts gain `qualified` and `rejected`, refreshed after each review action. `GET /api/runs/:id/events?prospectId=` exposes the audit trail.
-- Web UI adds the filter bar, inline contact editor, approve/reject/reset controls, research-flag toggle, and per-prospect history. Rejected prospects are excluded from the client export payload.
+- Web UI adds the filter bar, inline contact editor, admin-only approve/reject/reset controls, research-flag toggle, and per-prospect history. Rejected prospects are excluded from the client export payload. Cross-run `/review` gives reviewers and admins the same review queue outside run detail; reviewers cannot access runs, planning, exports, or usage.
 - Status enum now uses `qualified` (not `approved`) to match the locked decision. No migration is required; status is TEXT and counts are JSON.
 - Verification: typecheck clean, 90 unit tests, smoke covers filtered listing, contact edit, channel-required rejection, approve, events, reject, reset, and count refresh.
 
@@ -363,16 +363,27 @@ Kripa labels ~20 prospects good/bad. Present as a sanity check, not proof: 70% t
 Implemented and deployed:
 
 - UTC-day Geoapify credit ledger (`daily_budget_ledger`) with atomic per-run reservations in `run_budget_holds`. Area geocode/geocoding credits and planning credits are charged immediately; execution reserves up front and flushes actual spend progressively.
-- `GET /api/usage` exposes live ledger state, holds, queue, and reset time. Non-admin reviewers can read it; no budget can be bypassed.
+- `GET /api/usage` exposes live ledger state, holds, queue, and reset time. Admin-only; no budget can be bypassed.
 - Insufficient budget blocks run creation by default with shortfall details and widening advice. The operator can explicitly choose `queueIfInsufficient` to create a `queued` run; impossible requirements exceeding the whole daily budget are rejected.
 - `* * * * *` Cron Trigger starts at most one queued run per tick FIFO after the UTC reset, with a deterministic Workflow ID and atomic reservation before start. Deferred boundary lookup/spend is resolved at execution. Runs can be cancelled while queued/planned.
 - Workflows enforce caps from the run snapshot: Demo ≤45, Full configured (default 9,500). Paid workflow steps do not retry automatically. Budget/subrequest failures release holds, record a failure/warning event, and surface actionable advice; Groq quota pauses use `step.sleep` until next UTC reset and resume.
 - Web app exposes live day budget/credits/queue on Dashboard, a Full/Demo mode selector and budget check/queue option on New run, queued/paused/cancelled/failed states + usage + cancel action on Run detail, queue metadata on Runs, and Full enablement + external-subrequest budget in admin Settings. Polling adapts to active/queued/paused states.
 - Verification: 148 unit tests across 10 files, typecheck, web build, and local smoke (including `/api/usage` assertions) pass. Migration `0009_budget_ledger_and_run_queue.sql` applied remotely, and config v8 enables Full (default) and Demo.
 
+### M9 — Business types and reviewer queue
+
+Implemented locally (migration `0010_business_types.sql` ready, pending remote apply/deploy):
+
+- Settings ships 12 enabled industry verticals alongside `msme`, `manufacturer_distributor`, and parked `ca_firm`: `pharma`, `retail`, `it_services`, `healthcare_hospitals`, `traders`, `ngos`, `construction`, `real_estate`, `media`, `finance`, `insurance`, `services`. Each clones the MSME tag/rubric profile with fit floor 40 and configured Geoapify categories.
+- Admins can add/edit custom business types in Settings from any existing template segment/rubric. IDs are slug-generated and immutable; categories validate against Geoapify key syntax; types disable rather than delete to preserve historical run snapshots. Overlapping categories are warned in Settings and New run, with the first matching selected type owning shared prospects.
+- New run's business-type picker starts with no selection, supports search/scroll, select-all/clear, category chips, selected count, and duplicate-category warnings.
+- Admin-only: geocode, run list/create/detail/prospects/start/cancel, `/api/usage`, approve/reject/reset, settings, exports. Shared reviewer flow: `/api/review/prospects`, contact PATCH, research flag, and prospect-scoped events. App skips run loading/polling for reviewers, redirects admin pages to `/review`, and shows reviewer-only Review navigation.
+- Migration `0010` seeds the 12 verticals and cloned rubrics into stored settings config, bumps `config_version`, and marks config provisional.
+- Verification: 152 unit tests across 10 files, typecheck, web build, and local smoke pass (smoke now checks all 14 enabled defaults and cross-run review queue/filtering).
+
 ## 14. Open questions
 
-1. Access allowlist: `ADMIN_EMAILS` currently allows `rgoutham@kripa.tech`, `surya@kripa.tech`, and `gsurya@swasthicomputers.com`; confirm all intended Kripa staff emails are also allowed in the Cloudflare Access application policy.
+1. Access allowlist: Cloudflare Access One-time PIN is enabled and `rgoutham@kripa.tech` is allowed in the application policy; add any further intended Kripa staff emails there before they sign in. `ADMIN_EMAILS` currently allows `rgoutham@kripa.tech`, `surya@kripa.tech`, and `gsurya@swasthicomputers.com`.
 2. Kripa sign-off on Geoapify terms and attribution wording.
 3. Kripa sign-off on the Groq commercial-use reading.
 4. Post-MVP: choose a CA-firm data source (ICAI directory access or a licensed provider); segment is parked until then.
@@ -414,6 +425,8 @@ Implemented and deployed:
 | 2026-12-22 | Deploy + exports enabled for demo | Worker `cba72e16-d30b-4f41-aaf4-fe707f7b4449`; settings config v6 `exports.enabled=true` with `settings_updated` and `exports_toggled` audit events; config remains provisional (`approved=0`); remote demo includes migrations `0001`–`0008`. |
 | 2026-12-22 | Admin email + navbar alignment | `ADMIN_EMAILS` adds `gsurya@swasthicomputers.com`; app navbar brand/nav anchored left with user controls right; Worker `3c62e9d1-c89c-405c-836e-e6992c438c1b`; 138 tests pass. |
 | 2026-12-22 | Budget hardening deploy | Migration `0009` applied remotely; 148 tests across 10 files, typecheck/build:web/smoke pass; Worker `ac83818f-eff4-412c-a024-66246a4f79cf`; config v8 enables Full (default, budget 9,500), Demo, and exports with audit event. |
+| 2026-12-23 | Handover to Kripa | Site handed over to Kripa Associates for live lead discovery and qualification; Cloudflare Access One-time PIN enabled and `rgoutham@kripa.tech` allowed; sign-in verified. |
+| 2026-12-23 | Business types + role split (local) | 12 industry verticals, custom type creation from templates, admin-only run/approval/usage routes, cross-run `/review` for reviewers; migration `0010` added locally; 152 tests pass, typecheck/build:web/smoke pass; remote migration/deploy pending. |
 
 ## 16. Deployment tiers (Demo / Full)
 
@@ -434,13 +447,15 @@ The cap wraps the entire Workflow instance fetch, not individual steps; retries/
 
 See `NEW_PLAN.md` for the design history, original tier caps, and migrations `0004`–`0007`.
 
-## 17. Current deployed state (2026-12-22)
+## 17. Current deployed state (2026-12-23)
 
 - Worker `leads-kripa` version `ac83818f-eff4-412c-a024-66246a4f79cf` on `leads.kripa.tech`; D1 `leads-kripa`; migrations `0001`–`0009`.
-- Runtime: Node 24.13.1 (`.nvmrc`), Wrangler 4.176.0, TypeScript ESM workspaces; 148 unit tests across 10 files; typecheck, web build, and smoke pass.
-- Web app: React 18 + React Router 6 + Vite 5 + Tailwind; pages Dashboard (`/`), New run (`/runs/new`), Runs (`/runs`), Run detail (`/runs/:id`), Settings (`/settings`, admin only), Not found. Dashboard/New run/Run detail surface live credit usage, holds, queue, shortfalls, and pause/failure states.
-- Roles: `ADMIN_EMAILS` grants settings mutation/approval and export downloads; other Access-authenticated users plan/start runs, review/edit contacts, and read `/api/usage`. Cloudflare Access remains the authentication layer; no custom password system.
+- Handover: handed over to Kripa Associates on 2026-12-23 for live lead discovery and qualification; Cloudflare Access One-time PIN sign-in verified for `rgoutham@kripa.tech`.
+- Runtime: Node 24.13.1 (`.nvmrc`), Wrangler 4.176.0, TypeScript ESM workspaces; 152 unit tests across 10 files; typecheck, web build, and smoke pass.
+- Web app: React 18 + React Router 6 + Vite 5 + Tailwind; admin pages Dashboard (`/`), New run (`/runs/new`), Runs (`/runs`), Run detail (`/runs/:id`), Settings (`/settings`), shared Review (`/review`), Not found. Dashboard/New run/Run detail surface live credit usage, holds, queue, shortfalls, and pause/failure states. Settings includes enablement and custom business type creation/editing; New run uses a searchable business-type picker.
+- Roles: `ADMIN_EMAILS` grants planning/starting/cancelling runs, run/detail/usage views, settings/custom types, approve/reject/reset, and export downloads. Other Access-authenticated users only get the cross-run Review queue, contact editing, research flagging, and prospect-scoped history. Cloudflare Access remains the authentication layer; no custom password system.
+- Local-only migration: `0010_business_types.sql` seeds the 12 verticals, cloned rubrics, config version bump, and provisional state; remote D1 is still at `0009`/config v8 until applied and deployed.
 - Settings: config v8 has `demo.enabled=true`, `full={enabled:true, externalSubrequestBudget:9500}`, `exports.enabled=true`, `approved=0`, `provisional=1`; Kripa sign-off on commercial terms, final rubric, and retention still pending.
 - Budget/queue: Geoapify credits are tracked per UTC day in `daily_budget_ledger` with per-run `run_budget_holds`. Insufficient budget blocks creation unless the operator explicitly queues. A `* * * * *` Cron Trigger starts at most one queued run per tick FIFO after the UTC reset and reserves credits at execution. `/api/usage` exposes live state.
-- Access application policy must be confirmed manually to allow all intended Kripa staff emails.
+- Access application policy: One-time PIN enabled and `rgoutham@kripa.tech` allowed; add any further intended Kripa staff emails there before they sign in.
 - Required configuration: Worker secrets `GEOAPIFY_API_KEY`, `GROQ_API_KEY`, `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD`; vars `ENVIRONMENT=production`, `AUTH_DEV_BYPASS=false`, `ADMIN_EMAILS`. Never commit secrets or `.dev.vars`.

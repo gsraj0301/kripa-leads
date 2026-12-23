@@ -2,7 +2,7 @@
 
 A lead discovery and qualification tool for Kripa Associates that finds businesses in a chosen area, enriches them from their own websites, scores them on two separate axes (Fit and Contactability), and exports a reviewed Excel sheet. It does not send outreach — nothing auto-qualifies and nothing auto-contacts.
 
-**Current deployment:** `https://leads.kripa.tech` behind Cloudflare Access (Worker version `ac83818f-eff4-412c-a024-66246a4f79cf`). Migrations `0001`–`0009` applied remotely. Settings config v8 enables Full (default, 9,500 external-subrequest budget), Demo (selectable, ≤45), and admin-gated Excel exports.
+**Current deployment:** `https://leads.kripa.tech` behind Cloudflare Access (Worker version `ac83818f-eff4-412c-a024-66246a4f79cf`). Migrations `0001`–`0009` applied remotely. Settings config v8 enables Full (default, 9,500 external-subrequest budget), Demo (selectable, ≤45), and admin-gated Excel exports. Handed over to Kripa Associates on 2026-12-23 for live lead discovery and qualification. Local code adds 12 industry business types, admin-created custom types, and an admin-only run/approval flow with a cross-run reviewer queue; migration `0010_business_types.sql` is ready to apply and deploy.
 
 ## Tech stack
 
@@ -16,10 +16,10 @@ A lead discovery and qualification tool for Kripa Associates that finds business
 
 ```
 apps/api         Hono API routes, auth middleware, role guards
-apps/web         React SPA: Dashboard, New run wizard, Runs, Run detail, Settings
+apps/web         React SPA: Dashboard, New run wizard, Runs, Run detail, Review, Settings
 apps/workflows   LeadRunWorkflow: discovery → enrichment → scoring → completed
 packages/shared  Zod schemas, provider clients, SSRF guard, scoring, coverage, API shapes
-packages/db      D1 migrations (0001–0009) + queries
+packages/db      D1 migrations (0001–0010) + queries
 docs/            PLAN.md and architecture reference
 spikes/          M0 coverage diagnostics (not production code)
 scripts/         smoke-local.sh local D1 + Worker smoke test
@@ -27,10 +27,10 @@ scripts/         smoke-local.sh local D1 + Worker smoke test
 
 ## Roles and access
 
-- **Authentication:** Cloudflare Access (OTP/JWT) remains in front of the app. The Worker validates the Access JWT and returns `role` plus an Access logout URL from `/api/me`.
+- **Authentication:** Cloudflare Access (OTP/JWT) remains in front of the app. One-time PIN is enabled and `rgoutham@kripa.tech` is allowed in the Access application policy; the Worker validates the Access JWT and returns `role` plus an Access logout URL from `/api/me`.
 - **Admin vs reviewer:** `ADMIN_EMAILS` is a comma-separated Worker var (currently `rgoutham@kripa.tech,surya@kripa.tech,gsurya@swasthicomputers.com`).
-  - **Admin:** everything a reviewer can do, plus change/approve Settings and download Excel exports.
-  - **Reviewer:** plan and start runs, review prospects, edit contacts, approve/reject/reset, and preview export rows. Settings is hidden.
+  - **Admin:** plan/start/cancel runs, inspect all runs and usage, add/edit business types and other Settings, approve/reject/reset prospects, and download Excel exports.
+  - **Reviewer:** use the cross-run Review queue only — view scored and below-bar prospects with evidence, edit contacts, and flag manual contact research. Reviewers cannot plan/start runs, view runs/detail pages, approve/reject/reset, read `/api/usage`, change Settings, or download exports.
 - Local development treats the dev-bypass actor as admin when `ENVIRONMENT=development` and `AUTH_DEV_BYPASS=true`.
 
 ## Commands
@@ -52,15 +52,16 @@ scripts/         smoke-local.sh local D1 + Worker smoke test
 
 Secrets: `GEOAPIFY_API_KEY`, `GROQ_API_KEY`, `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD`. These are set as remote Worker secrets; local scripts read `.env` and `wrangler dev` reads `.dev.vars`. Never commit either file — both are gitignored.
 
-Vars in `wrangler.jsonc`: `ENVIRONMENT=production`, `AUTH_DEV_BYPASS=false`, and `ADMIN_EMAILS` (admin email allowlist). The Cloudflare Access application policy must also allow each intended Kripa staff email.
+Vars in `wrangler.jsonc`: `ENVIRONMENT=production`, `AUTH_DEV_BYPASS=false`, and `ADMIN_EMAILS` (admin email allowlist). The Cloudflare Access application policy is confirmed for `rgoutham@kripa.tech`; add any further Kripa staff emails there before they sign in.
 
 ## Web app pages
 
-- **Dashboard** `/` — live UTC-day budget/credits/queue, signed-in role, provisional configuration notice, recent runs, scoring explanation.
-- **New run** `/runs/new` — three-step wizard: area geocode, business type selection, run mode and estimate/budget review. Shows shortfalls, AI pause notice, and optional queue-for-next-reset.
-- **Runs** `/runs` — all runs with status, queue/pause metadata, and counts.
-- **Run detail** `/runs/:id` — start confirmation, live progress stages, queued/paused/cancelled/failed states, live usage, warnings, cancel action, run summary, not-assessed reasons, technical details, prospect review cards, "Why this score", per-prospect history, export preview, and admin-only Excel download.
-- **Settings** `/settings` — admin-only: segments, Demo config, Full enablement and external-subrequest budget, Excel exports, daily credit budget, approval status, and audit notes.
+- **Dashboard** `/` — admin-only: live UTC-day budget/credits/queue, signed-in role, provisional configuration notice, recent runs, scoring explanation.
+- **New run** `/runs/new` — admin-only three-step wizard: area geocode, searchable/scrollable business-type picker (none selected by default, select all/clear), run mode and estimate/budget review. Shows shortfalls, AI pause notice, and optional queue-for-next-reset.
+- **Runs** `/runs` — admin-only: all runs with status, queue/pause metadata, and counts.
+- **Run detail** `/runs/:id` — admin-only: start confirmation, live progress stages, queued/paused/cancelled/failed states, live usage, warnings, cancel action, run summary, not-assessed reasons, technical details, prospect review cards, "Why this score", per-prospect history, export preview, and Excel download.
+- **Review** `/review` — shared by admins and reviewers: cross-run queue of reviewable prospects with run context, evidence, contact editing, manual-research flag, and prospect history. Admin additionally gets approve/reject/reset controls; reviewers are redirected to the queue.
+- **Settings** `/settings` — admin-only: business type enablement, create/edit custom types from a cloned template, category keys, Demo config, Full enablement and external-subrequest budget, Excel exports, daily credit budget, approval status, and audit notes.
 - **Not found** — fallback route.
 
 ## Pipeline
@@ -71,19 +72,35 @@ Vars in `wrangler.jsonc`: `ENVIRONMENT=production`, `AUTH_DEV_BYPASS=false`, and
 4. **Enrichment** — fetch up to 3 same-domain pages, SSRF guard, robots.txt via cache, extract facts with HTMLRewriter (two-pass).
 5. **Extraction** — model reads budgeted page text and returns tags with verbatim quotes; code verifies each quote appears in the text; failed quotes force the tag false.
 6. **Scoring** — pure `scoreProspect`: Fit (verified service tags, size, tenure, geography) and Contactability (reachable channel, working site, contact path, freshness), each 0–100. Unknown credit only for size and tenure.
-7. **Review** — human approve/reject/reset; `qualified` only by human action; rejecting writes the domain to `do_not_contact`; approving `not_scored` requires a note.
+7. **Review** — admins approve/reject/reset in the review queue or run detail; `qualified` only by human admin action; rejecting writes the domain to `do_not_contact`; approving `not_scored` requires a note. Reviewers can edit contacts and flag manual research.
 8. **Export** — admin downloads a client-side SheetJS XLSX with `Prospects`, `Sources` (attribution), and `Run Summary` sheets. The server records the export, marks included companies delivered, marks the run `exported`, and writes a `run_exported` audit event.
 
-## Segments
+## Segments / business types
+
+Every business type is a segment with its own category list and rubric snapshot. All 12 industry verticals clone the MSME scoring profile and fit floor 40:
 
 - `msme` — Indian MSMEs, funded startups, proprietors (`office.company`, `office.it`, `commercial`).
 - `ca_firm` — parked (no usable data at scale).
 - `manufacturer_distributor` — manufacturers and traders (`production.factory`, `commercial.trade`); both categories searched and interleaved in demo runs.
+- `pharma` — `healthcare.pharmacy`, `commercial.chemist`, `commercial.health_and_beauty.medical_supply`.
+- `retail` — `commercial`.
+- `it_services` — `office.it`, `office.telecommunication`.
+- `healthcare_hospitals` — `healthcare.hospital`, `healthcare.clinic_or_praxis`.
+- `traders` — `commercial.trade`.
+- `ngos` — `office.non_profit`, `office.charity`, `office.foundation`, `office.association`.
+- `construction` — `office.architect`, `commercial.houseware_and_hardware`.
+- `real_estate` — `office.estate_agent`.
+- `media` — `office.newspaper`, `office.advertising_agency`, `commercial.video_and_music`.
+- `finance` — `office.financial`, `office.financial_advisor`.
+- `insurance` — `office.insurance`.
+- `services` — `service`, `office.consulting`, `office.employment_agency`.
+
+Admins can add custom types in Settings by cloning any existing segment/rubric, giving it a name, buyer description, fit floor, and Geoapify category keys. IDs are generated from the name and stay immutable; types are disabled rather than deleted so historical runs keep their snapshots. Overlapping categories are allowed, with the first selected matching type owning a shared prospect.
 
 ## Verification
 
 - `npm run typecheck` — clean across all workspaces.
-- `npm test` — 148 unit tests in 10 files pass.
+- `npm test` — 152 unit tests in 10 files pass.
 - `npm run smoke` — passes against real local D1 + Worker over HTTP, including dev admin role, usage ledger, settings, review, and export checks.
 
 ## Deployment tiers

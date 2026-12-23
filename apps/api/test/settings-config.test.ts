@@ -2,8 +2,11 @@ import { describe, expect, it } from "vitest";
 import {
   DEFAULT_SETTINGS_CONFIG,
   PROVISIONAL_REASON,
+  SegmentSchema,
   SettingsConfigSchema,
   SettingsSchema,
+  buildSegmentFromTemplate,
+  uniqueSegmentId,
 } from "@kripa/shared";
 
 describe("default settings", () => {
@@ -38,6 +41,58 @@ describe("default settings", () => {
     ]);
     expect(DEFAULT_SETTINGS_CONFIG.demo.maxCategories).toBe(2);
     expect(DEFAULT_SETTINGS_CONFIG.demo.maxPlaceDetails).toBe(5);
+  });
+
+  it("ships the 12 industry verticals with cloned rubrics", () => {
+    const expected = [
+      "pharma",
+      "retail",
+      "it_services",
+      "healthcare_hospitals",
+      "traders",
+      "ngos",
+      "construction",
+      "real_estate",
+      "media",
+      "finance",
+      "insurance",
+      "services",
+    ];
+    for (const id of expected) {
+      const segment = DEFAULT_SETTINGS_CONFIG.segments.find((item) => item.id === id);
+      expect(segment?.enabled).toBe(true);
+      expect(segment?.fitFloor).toBe(40);
+      expect(DEFAULT_SETTINGS_CONFIG.rubrics[id]).toBeDefined();
+    }
+    expect(DEFAULT_SETTINGS_CONFIG.segments).toHaveLength(15);
+  });
+
+  it("builds a custom type by cloning a template and normalizing categories", () => {
+    const templateSegment = DEFAULT_SETTINGS_CONFIG.segments.find((segment) => segment.id === "msme")!;
+    const templateRubric = DEFAULT_SETTINGS_CONFIG.rubrics.msme!;
+    const built = buildSegmentFromTemplate({
+      label: "Hotels & Hospitality",
+      buyer: "Hotels and resorts",
+      categories: ["commercial.hotel", " COMMERCIAL.HOTEL ", "commercial.restaurant"],
+      templateSegment,
+      templateRubric,
+      existingIds: ["msme", "hotels_hospitality"],
+    });
+    expect(built.segment.id).toBe("hotels_hospitality_2");
+    expect(built.segment.categories).toEqual(["commercial.hotel", "commercial.restaurant"]);
+    expect(built.segment.tags).toEqual(templateSegment.tags);
+    expect(built.rubric.serviceFitTagPoints).toEqual(templateRubric.serviceFitTagPoints);
+    expect(built.rubric.negativeFlags).not.toBe(templateRubric.negativeFlags);
+  });
+
+  it("rejects invalid custom segment ids and Geoapify category keys", () => {
+    expect(SegmentSchema.safeParse({ ...DEFAULT_SETTINGS_CONFIG.segments[0], id: "Bad ID" }).success).toBe(false);
+    expect(
+      SegmentSchema.safeParse({
+        ...DEFAULT_SETTINGS_CONFIG.segments[0],
+        categories: ["Not A Category"],
+      }).success,
+    ).toBe(false);
   });
 
   it("keeps retention aligned with the plan", () => {

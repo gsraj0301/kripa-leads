@@ -55,6 +55,16 @@ export const RunListResponseSchema = z.object({ runs: z.array(RunSchema) });
 export const RunCancelSchema = z.object({ note: z.string().trim().max(500).optional() });
 export const StartRunSchema = z.object({ queueIfInsufficient: z.boolean().default(false) });
 export const ProspectListResponseSchema = z.object({ prospects: z.array(ProspectSchema) });
+export const ReviewProspectSchema = ProspectSchema.extend({
+  runAreaText: z.string(),
+  runResolvedLabel: z.string().nullable(),
+  runMode: z.enum(["demo", "full"]),
+  runStatus: z.string(),
+  runCreatedAt: IsoDateSchema,
+});
+export const ReviewProspectListResponseSchema = z.object({
+  prospects: z.array(ReviewProspectSchema),
+});
 export const ProspectResponseSchema = z.object({ prospect: ProspectSchema });
 
 export const EventSchema = z.object({
@@ -85,6 +95,8 @@ export type RunCreate = z.infer<typeof RunCreateSchema>;
 export type RunResponse = z.infer<typeof RunResponseSchema>;
 export type RunListResponse = z.infer<typeof RunListResponseSchema>;
 export type ProspectListResponse = z.infer<typeof ProspectListResponseSchema>;
+export type ReviewProspect = z.infer<typeof ReviewProspectSchema>;
+export type ReviewProspectListResponse = z.infer<typeof ReviewProspectListResponseSchema>;
 export type ProspectResponse = z.infer<typeof ProspectResponseSchema>;
 export type Event = z.infer<typeof EventSchema>;
 export type EventsResponse = z.infer<typeof EventsResponseSchema>;

@@ -1,12 +1,12 @@
 # Kripa Leads — System Architecture
 
-> Last updated: 2026-12-22
+> Last updated: 2026-12-23
 
 ## Overview
 
-Kripa Leads is a lead generation platform for Kripa Associates (CA firm in India). It searches Geoapify for businesses matching target segments (MSME, Manufacturers & Traders), enriches them via website scraping + LLM extraction, scores them against segment-specific rubrics, and exports qualified leads to Excel for sales follow-up.
+Kripa Leads is a lead generation platform for Kripa Associates (CA firm in India). It searches Geoapify for businesses matching target business types (MSME, Manufacturers & Traders, and 12 industry verticals, plus admin-created custom types), enriches them via website scraping + LLM extraction, scores them against segment-specific rubrics, and exports qualified leads to Excel for sales follow-up.
 
-Deployed on Cloudflare Workers (Paid plan for production with Demo and Full run modes) with a D1 database, Workers Workflows for long-running tasks, a Cron Trigger for queued runs, and Cloudflare Access for auth.
+Deployed on Cloudflare Workers (Paid plan for production with Demo and Full run modes) with a D1 database, Workers Workflows for long-running tasks, a Cron Trigger for queued runs, and Cloudflare Access for auth. Handed over to Kripa Associates on 2026-12-23 for live lead discovery and qualification; Cloudflare Access One-time PIN sign-in is active and verified for `rgoutham@kripa.tech`.
 
 ---
 
@@ -58,19 +58,20 @@ Deployed on Cloudflare Workers (Paid plan for production with Demo and Full run 
 | Route | Purpose | Auth |
 |-------|---------|------|
 | `GET /api/health` | Public health check | None |
-| `POST /api/geocode` | Search places via Geoapify | `requireActor` |
-| `POST /api/runs` | Create run plan | `requireActor` |
-| `GET /api/runs` | List runs | `requireActor` |
-| `GET /api/runs/:id` | Get run details | `requireActor` |
-| `POST /api/runs/:id/start` | Start planned/queued run via Workflow (`run_started`) | `requireActor` |
-| `POST /api/runs/:id/cancel` | Cancel a queued or planned run | `requireActor` |
-| `GET /api/runs/:id/prospects` | Paginated prospects with filters | `requireActor` |
-| `PATCH /api/runs/:id/prospects/:id` | Edit contact info | `requireActor` |
-| `POST /api/runs/:id/prospects/:id/:action` | Approve/reject/reset (reject writes suppress list) | `requireActor` |
-| `GET /api/runs/:id/events` | Run event history | `requireActor` |
+| `POST /api/geocode` | Search places via Geoapify | `requireActor` + `requireAdmin` |
+| `POST /api/runs` | Create run plan | `requireActor` + `requireAdmin` |
+| `GET /api/runs` | List runs | `requireActor` + `requireAdmin` |
+| `GET /api/runs/:id` | Get run details | `requireActor` + `requireAdmin` |
+| `POST /api/runs/:id/start` | Start planned/queued run via Workflow (`run_started`) | `requireActor` + `requireAdmin` |
+| `POST /api/runs/:id/cancel` | Cancel a queued or planned run | `requireActor` + `requireAdmin` |
+| `GET /api/runs/:id/prospects` | Prospects with filters | `requireActor` + `requireAdmin` |
+| `GET /api/review/prospects` | Cross-run review queue (reviewable statuses, manual flag) | `requireActor` |
+| `PATCH /api/runs/:id/prospects/:id` | Edit contact info / research flag | `requireActor` |
+| `POST /api/runs/:id/prospects/:id/:action` | Approve/reject/reset (reject writes suppress list) | `requireActor` + `requireAdmin` |
+| `GET /api/runs/:id/events` | Run event history; prospect-scoped for reviewers | `requireActor` (full run admin-only) |
 | `POST /api/runs/:id/export` | Record export + deliveries, mark run exported | `requireActor` + `requireAdmin` + `exports.enabled` |
 | `GET /api/me` | Current actor, role, and Access logout URL | `requireActor` |
-| `GET /api/usage` | Live UTC-day Geoapify credit ledger, holds, and queue state | `requireActor` |
+| `GET /api/usage` | Live UTC-day Geoapify credit ledger, holds, and queue state | `requireActor` + `requireAdmin` |
 | `GET /api/segments` | Enabled segments | `requireActor` |
 | `GET /api/settings` | Get settings | `requireActor` |
 | `PUT /api/settings` | Update settings (admin) | `requireActor` + `requireAdmin` |
@@ -92,7 +93,7 @@ Deployed on Cloudflare Workers (Paid plan for production with Demo and Full run 
 | `extraction/process.ts` | `extractProspect` → tags + counts, per-tag quote verification, failure diagnostics |
 | `settings.ts` | Zod schemas for all settings (segments, rubrics, discovery, enrichment, extraction, scoring, exports, narrative, demo, full) |
 | `budget.ts` | UTC reset helpers, mode selection, budget verdicts, usage schemas |
-| `segment.ts` | Segment schema (tags, categories, rubric weights, tagStrength, pageRestrictedTags, soloPolicy) |
+| `segment.ts` | Segment schema, Geoapify category validation, category parsing, slug/unique ID helpers, `buildSegmentFromTemplate` support (tags, categories, rubric weights, tagStrength, pageRestrictedTags, soloPolicy) |
 | `run.ts` | `Run`, `RunCounts`, `RunSchema` |
 | `prospect.ts` | `Prospect`, `Tag` schemas |
 | `errors.ts` | `GeoapifyError`, `CreditBudgetError`, `SubrequestBudgetExceeded`, `GroqQuotaError`, `HttpError`, `sanitizeErrorMessage`, `createBudgetedFetch` |
@@ -130,16 +131,17 @@ Deployed on Cloudflare Workers (Paid plan for production with Demo and Full run 
 React 18 + React Router 6 + Vite 5 + Tailwind SPA; static assets served by the Worker. Pages live in `apps/web/src/pages/`, shared chrome in `apps/web/src/components/` (`Layout`, `Modal`, `ExplainPanel`), auth/content context in `context.tsx`.
 
 **Routed pages:**
-- **Dashboard** `/` — fleet status, signed-in role, live day budget/credits/queue, provisional-config notice, recent runs, and scoring explanation entry point.
-- **New run** `/runs/new` — three-step wizard: area geocode → business type/segments → run mode (`demo`/`full`) or Full default with today's budget check, shortfall details, AI pause notice, and explicit queue-for-next-reset option.
-- **Runs** `/runs` — all runs with status, queue/pause metadata, and counts; start/view/export actions.
-- **Run detail** `/runs/:id` — start confirmation, staged progress (discover → enrich → score → complete), queued/paused/cancelled/failed states, live usage, run warnings, queue/resume timing, cancel action, run summary, not-assessed reasons, technical details, prospect review cards, inline contact editor, approve/reject/reset controls, "Why this score" explain panel, per-prospect event history, export preview, and admin-only Excel download.
-- **Settings** `/settings` — admin only; hidden from reviewer navigation. Segment enablement, Demo config, Full enablement and external-subrequest budget, Excel exports, daily credit budget, approval status, and audit notes. Protected server-side by `requireAdmin`.
+- **Dashboard** `/` — admin-only fleet status, signed-in role, live day budget/credits/queue, provisional-config notice, recent runs, and scoring explanation entry point.
+- **New run** `/runs/new` — admin-only three-step wizard: area geocode → searchable/scrollable business-type picker (empty selection by default, select all/clear, overlapping-category warning) → run mode (`demo`/`full`) or Full default with today's budget check, shortfall details, AI pause notice, and explicit queue-for-next-reset option.
+- **Runs** `/runs` — admin-only all runs with status, queue/pause metadata, and counts; start/view/export actions.
+- **Run detail** `/runs/:id` — admin-only: start confirmation, staged progress (discover → enrich → score → complete), queued/paused/cancelled/failed states, live usage, run warnings, queue/resume timing, cancel action, run summary, not-assessed reasons, technical details, prospect review cards, inline contact editor, approve/reject/reset controls, "Why this score" explain panel, per-prospect event history, export preview, and Excel download.
+- **Review** `/review` — shared cross-run review queue (reviewer landing page): scored/below-bar/not-assessed/qualified/rejected prospects with run context, contact editing, research-flag toggle, evidence explain panel, and prospect history. Admin-only approve/reject/reset controls are hidden from reviewers and enforced server-side.
+- **Settings** `/settings` — admin only; hidden from reviewer navigation. Enable/disable business types, add/edit custom types cloned from a template (immutable generated IDs, validated Geoapify categories, fit floor), Demo config, Full enablement and external-subrequest budget, Excel exports, daily credit budget, approval status, and audit notes. Protected server-side by `requireAdmin`.
 - **Not found** — fallback route.
 
 **Key components:** `ExplainPanel` — per-component breakdown (serviceFit, size, tenure, geography, contactability sub-components), verified tags with quotes, watch-outs, not-verified items. `export.ts` builds the client XLSX workbook with attribution, provenance, raw quotes, and summary sheet.
 
-**State:** typed `LoadState` (loading/ready/error), `Run[]`, `GeocodeCandidate[]`, prospect pages, review events, actor/role/logout URL from `/api/me`.
+**State:** typed `LoadState` (loading/ready/error), role-conditional `Run[]` (empty for reviewers; admin-only page routes redirect reviewers to `/review`), `GeocodeCandidate[]`, review prospects/events, actor/role/logout URL from `/api/me`.
 
 ---
 
@@ -225,10 +227,10 @@ label = score >= high ? "High" : score >= medium ? "Medium" : "Low"
 - `requireActor` middleware on all `/api/*` except `/health`.
 - Dev bypass only when `AUTH_DEV_BYPASS=true` AND `ENVIRONMENT=development`.
 - Actor = `{ email, mode: "access" | "dev" }` stored in `c.get("actor")`; role derived from `ADMIN_EMAILS` Worker var via `requireAdmin` / `isAdminActor` (lowercase email match). `ADMIN_EMAILS` currently allows `rgoutham@kripa.tech`, `surya@kripa.tech`, and `gsurya@swasthicomputers.com`.
-- Admin/reviewer split: admins mutate/approve settings and download exports; reviewers can plan/start runs, review/edit contacts, and preview exports. `/api/me` returns `{ actor, role, logoutUrl }`.
+- Admin/reviewer split: admins plan/start/cancel runs, view run lists/detail and `/api/usage`, mutate/approve settings and custom business types, approve/reject/reset prospects, and download exports. Reviewers only get `/api/review/prospects`, contact editing, research flagging, and prospect-scoped history; reviewer UI is `/review`. `/api/me` returns `{ actor, role, logoutUrl }`.
 - Authenticated unknown `/api/*` → 404. Unauthenticated `/api/*` (except `/health`) → 401.
 - Security headers on all responses: `x-content-type-options: nosniff`, `x-frame-options: DENY`, `referrer-policy: strict-origin-when-cross-origin`, `permissions-policy: camera=(), microphone=(), geolocation=()`.
-- Cloudflare Access must still allow each intended Kripa staff email in its application policy; `ADMIN_EMAILS` only assigns roles after Access authenticates a user. No custom password system.
+- Cloudflare Access One-time PIN is enabled and `rgoutham@kripa.tech` is allowed in the application policy; add any further intended Kripa staff emails there. `ADMIN_EMAILS` only assigns roles after Access authenticates a user. No custom password system.
 
 ---
 
@@ -257,13 +259,14 @@ Runtime: Node 24.13.1 (`.nvmrc`), Wrangler 4.176.0, TypeScript ESM workspaces.
 - 0007 manufacturers_traders
 - 0008 public_sector_large_group
 - 0009 budget ledger and run queue
+- 0010 business type seeds (local; pending remote apply)
 
 ---
 
 ## Testing
 
 - `npm run typecheck` → `tsc --noEmit` across all workspaces
-- `npm test` → `vitest run` in `@kripa/api` (**148 tests across 10 files**)
+- `npm test` → `vitest run` in `@kripa/api` (**152 tests across 10 files**)
 - `npm run build:web` → Vite production bundle
 - `npm run smoke` → `scripts/smoke-local.sh` against real local D1 + Worker over HTTP (health, usage ledger, dev admin role, settings/approval, geocode/run validation, workflow pipeline, review, events, export)
 - Test coverage: budget modes/ledger/queue helpers, scoring, discovery, enrichment, extraction/review, export, settings-config, auth/roles, API boundary
@@ -301,7 +304,7 @@ Runtime: Node 24.13.1 (`.nvmrc`), Wrangler 4.176.0, TypeScript ESM workspaces.
 │   ├── api/                    # Hono API + routes
 │   │   ├── src/routes/         # routes/runs.ts, routes/review.ts, routes/settings.ts, routes/meta.ts
 │   │   ├── src/auth.ts         # requireActor, requireAdmin, role helpers, Access JWT + logout URL
-│   │   └── test/               # roles.test.ts, budget.test.ts and unit suites (148 tests / 10 files)
+│   │   └── test/               # roles.test.ts, budget.test.ts and unit suites (152 tests / 10 files)
 │   ├── web/                    # React Router SPA (Vite + Tailwind)
 │   │   ├── src/pages/          # Dashboard, NewRun, Runs, RunDetail, Settings, NotFound
 │   │   ├── src/components/     # Layout, Modal, ExplainPanel
@@ -332,7 +335,7 @@ Runtime: Node 24.13.1 (`.nvmrc`), Wrangler 4.176.0, TypeScript ESM workspaces.
 │   │   │   └── errors.ts       # Custom errors
 │   └── db/                     # D1 queries + migrations
 │       ├── src/queries/        # runs.ts, prospects.ts, settings.ts, etc.
-│       └── migrations/         # 0001..0009
+│       └── migrations/         # 0001..0010
 ├── docs/                       # PLAN.md, ARCHITECTURE.md mirror
 ├── spikes/                     # M0 diagnostics (not production)
 └── scripts/
@@ -359,7 +362,7 @@ Runtime: Node 24.13.1 (`.nvmrc`), Wrangler 4.176.0, TypeScript ESM workspaces.
 | Stage | Prerequisite | Description |
 |-------|--------------|-------------|
 | Phase 6 (Full Run) | Kripa full-tier sign-off (Workers Paid confirmed and Full mode active) | Full-tier Chennai run (all categories, maxResultsPerCategory 55→70) |
-| Phase 7 (Handover) | Demo complete | `docs/HANDOVER.md` with identifiers only (no secrets) |
+| Phase 7 (Handover) | Demo complete | **Completed 2026-12-23** — site handed over to Kripa Associates for live lead discovery and qualification (`docs/HANDOVER.md` with identifiers only, no secrets, not yet created) |
 
 ---
 

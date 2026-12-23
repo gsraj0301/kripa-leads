@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { Route, Routes } from "react-router-dom";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { Navigate, Route, Routes } from "react-router-dom";
 import type { MeResponse, Run, RunListResponse, Settings, SettingsResponse } from "@kripa/shared";
-import { AppDataContext, type AppDataValue } from "./context";
+import { AppDataContext, type AppDataValue, useAppData } from "./context";
 import { apiJson, runPollMs } from "./helpers";
 import { Layout } from "./components/Layout";
 import { DashboardPage } from "./pages/Dashboard";
@@ -9,12 +9,19 @@ import { NewRunPage } from "./pages/NewRun";
 import { RunsPage } from "./pages/Runs";
 import { RunDetailPage } from "./pages/RunDetail";
 import { SettingsPage } from "./pages/Settings";
+import { ReviewPage } from "./pages/ReviewPage";
 import { NotFoundPage } from "./pages/NotFound";
 
 type LoadState =
   | { status: "loading" }
   | { status: "ready"; me: MeResponse; settings: Settings }
   | { status: "error"; message: string };
+
+function AdminRoute({ children }: { children: ReactNode }) {
+  const { me } = useAppData();
+  if (me.role !== "admin") return <Navigate to="/review" replace />;
+  return <>{children}</>;
+}
 
 export function App() {
   const [state, setState] = useState<LoadState>({ status: "loading" });
@@ -30,11 +37,14 @@ export function App() {
 
     async function load() {
       try {
-        const [me, settingsBody, runsBody] = await Promise.all([
+        const [me, settingsBody] = await Promise.all([
           apiJson<MeResponse>("/api/me"),
           apiJson<SettingsResponse>("/api/settings"),
-          apiJson<RunListResponse>("/api/runs"),
         ]);
+        const runsBody =
+          me.role === "admin"
+            ? await apiJson<RunListResponse>("/api/runs")
+            : { runs: [] };
         if (cancelled) return;
         setRuns(runsBody.runs);
         setState({ status: "ready", me, settings: settingsBody.settings });
@@ -133,11 +143,47 @@ export function App() {
     <AppDataContext.Provider value={contextValue}>
       <Routes>
         <Route element={<Layout />}>
-          <Route index element={<DashboardPage />} />
-          <Route path="runs" element={<RunsPage />} />
-          <Route path="runs/new" element={<NewRunPage />} />
-          <Route path="runs/:id" element={<RunDetailPage />} />
-          <Route path="settings" element={<SettingsPage />} />
+          <Route
+            index
+            element={
+              <AdminRoute>
+                <DashboardPage />
+              </AdminRoute>
+            }
+          />
+          <Route path="review" element={<ReviewPage />} />
+          <Route
+            path="runs"
+            element={
+              <AdminRoute>
+                <RunsPage />
+              </AdminRoute>
+            }
+          />
+          <Route
+            path="runs/new"
+            element={
+              <AdminRoute>
+                <NewRunPage />
+              </AdminRoute>
+            }
+          />
+          <Route
+            path="runs/:id"
+            element={
+              <AdminRoute>
+                <RunDetailPage />
+              </AdminRoute>
+            }
+          />
+          <Route
+            path="settings"
+            element={
+              <AdminRoute>
+                <SettingsPage />
+              </AdminRoute>
+            }
+          />
           <Route path="*" element={<NotFoundPage />} />
         </Route>
       </Routes>

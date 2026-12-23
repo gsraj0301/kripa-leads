@@ -417,7 +417,7 @@ export function RunDetailPage() {
         tone: "ok",
         text:
           action === "approve"
-            ? `${prospect.name} marked qualified.`
+            ? `${prospect.name} marked approved.`
             : action === "reject"
               ? `${prospect.name} rejected and added to the do-not-contact list.`
               : `${prospect.name} returned to review.`,
@@ -452,7 +452,7 @@ export function RunDetailPage() {
       if (exportable.length === 0) {
         setFeedback({
           tone: "info",
-          text: "No scored or qualified prospects to preview yet.",
+          text: "No scored or approved prospects to preview yet.",
         });
         return;
       }
@@ -709,7 +709,7 @@ export function RunDetailPage() {
           <SummaryCard label="Scored" value={counts.scored} help="Above the fit bar and ready to review." />
           <SummaryCard label="Below bar" value={counts.belowFloor} help="Fit score was under the floor." />
           <SummaryCard label="Not assessed" value={counts.notScored} help="Couldn't read enough website text." />
-          <SummaryCard label="Qualified" value={counts.qualified} help="Approved by a person." />
+          <SummaryCard label="Approved" value={counts.qualified} help="Approved by a person." />
           <SummaryCard label="Rejected" value={counts.rejected} help="Rejected and added to do-not-contact." />
         </div>
       </section>
@@ -1032,7 +1032,7 @@ export function RunDetailPage() {
             <div>
               <h2 className="text-lg font-semibold">Export reviewed leads</h2>
               <p className="mt-1 text-sm text-[color:var(--text-dim)]">
-                Download an Excel sheet of scored and qualified prospects, with evidence quotes and sources.
+                Download an Excel sheet of scored and approved prospects, with evidence quotes and sources.
               </p>
             </div>
           </div>
@@ -1060,7 +1060,7 @@ export function RunDetailPage() {
 
           {!hasExportable && (
             <p className="mt-2 text-xs text-[color:var(--text-dim)]">
-              There are no scored or qualified prospects to export from this run yet.
+              There are no scored or approved prospects to export from this run yet.
             </p>
           )}
           {!settings.exports.enabled && (
@@ -1162,7 +1162,7 @@ export function RunDetailPage() {
       >
         <p className="text-sm text-[color:var(--text-dim)]">
           This records an export and marks the included businesses as delivered. They will be skipped in future
-          runs unless you choose to include delivered companies. Only scored and qualified prospects are
+          runs unless you choose to include delivered companies. Only scored and approved prospects are
           exported; rejected and not-assessed leads are excluded.
         </p>
       </Modal>
@@ -1191,7 +1191,7 @@ export function RunDetailPage() {
         <div className="space-y-3 text-sm text-[color:var(--text-dim)]">
           {reviewDialog?.action === "approve" && (
             <p>
-              Approving marks this lead as qualified so it can be included in the export.
+              Approving marks this lead as approved so it can be included in the export.
               {reviewDialog.prospect.status === "not_scored"
                 ? " This lead was not scored automatically, so a note is required explaining why you are approving it."
                 : ""}

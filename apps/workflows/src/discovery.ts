@@ -25,6 +25,7 @@ import {
   getGeoapifyDailyUsage,
   getRunBudgetHold,
   getRun,
+  getSnoozedKeys,
   getSuppressedKeys,
   insertEvent,
   insertProspects,
@@ -223,16 +224,22 @@ export async function discoverRun(
     ? new Set<string>()
     : await getDeliveredCompanyKeys(env.DB, keys);
   const suppressed = await getSuppressedKeys(env.DB, keys);
+  const snoozed = await getSnoozedKeys(env.DB, keys, now().toISOString());
 
   const kept = deduped.candidates.filter(
     (candidate) =>
-      !delivered.has(companyKeyOf(candidate)) && !suppressed.has(companyKeyOf(candidate)),
+      !delivered.has(companyKeyOf(candidate)) &&
+      !suppressed.has(companyKeyOf(candidate)) &&
+      !snoozed.has(companyKeyOf(candidate)),
   );
   const droppedDelivered = deduped.candidates.filter((candidate) =>
     delivered.has(companyKeyOf(candidate)),
   ).length;
   const droppedSuppressed = deduped.candidates.filter((candidate) =>
     suppressed.has(companyKeyOf(candidate)),
+  ).length;
+  const droppedSnoozed = deduped.candidates.filter((candidate) =>
+    snoozed.has(companyKeyOf(candidate)),
   ).length;
   const plan = run.plan as { boundary?: unknown; planningCredits?: number } | null;
   const boundaryResult = BoundarySchema.safeParse(plan?.boundary);
@@ -319,6 +326,7 @@ export async function discoverRun(
     enrichmentFailureReasons: {},
     droppedDelivered,
     droppedSuppressed,
+    droppedSnoozed,
     outsideBoundary,
     invalid,
     duplicatePlaceIds: deduped.duplicatePlaceIds,

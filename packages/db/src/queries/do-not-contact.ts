@@ -9,8 +9,13 @@ export interface AddSuppressionInput {
 
 export async function isSuppressed(db: D1Database, companyKey: string): Promise<boolean> {
   const row = await db
-    .prepare("SELECT 1 AS found FROM do_not_contact WHERE company_key = ?")
-    .bind(companyKey)
+    .prepare(
+      `SELECT 1 AS found FROM do_not_contact WHERE company_key = ?
+       UNION ALL
+       SELECT 1 AS found FROM do_not_contact_requests WHERE company_key = ? AND status = 'pending'
+       LIMIT 1`,
+    )
+    .bind(companyKey, companyKey)
     .first<{ found: number }>();
   return row?.found === 1;
 }
@@ -26,8 +31,13 @@ export async function getSuppressedKeys(
     const chunk = unique.slice(start, start + 90);
     const placeholders = chunk.map(() => "?").join(",");
     const rows = await db
-      .prepare(`SELECT company_key FROM do_not_contact WHERE company_key IN (${placeholders})`)
-      .bind(...chunk)
+      .prepare(
+        `SELECT company_key FROM do_not_contact WHERE company_key IN (${placeholders})
+         UNION
+         SELECT company_key FROM do_not_contact_requests
+         WHERE status = 'pending' AND company_key IN (${placeholders})`,
+      )
+      .bind(...chunk, ...chunk)
       .all<{ company_key: string }>();
     for (const row of rows.results) found.add(row.company_key);
   }
@@ -56,4 +66,38 @@ export async function removeSuppression(db: D1Database, companyKey: string): Pro
     .prepare("DELETE FROM do_not_contact WHERE company_key = ?")
     .bind(companyKey)
     .run();
+}
+
+export async function getSnoozedUntilByKey(
+  db: D1Database,
+  companyKeys: string[],
+  now = nowIso(),
+): Promise<Map<string, string>> {
+  const unique = [...new Set(companyKeys.filter(Boolean))];
+  const result = new Map<string, string>();
+  for (let start = 0; start < unique.length; start += 90) {
+    const chunk = unique.slice(start, start + 90);
+    const placeholders = chunk.map(() => "?").join(",");
+    const rows = await db
+      .prepare(
+        `SELECT company_key, MAX(snooze_until) AS snooze_until
+         FROM prospect_snoozes
+         WHERE lifted_at IS NULL AND snooze_until > ? AND company_key IN (${placeholders})
+         GROUP BY company_key`,
+      )
+      .bind(now, ...chunk)
+      .all<{ company_key: string; snooze_until: string }>();
+    for (const row of rows.results) {
+      result.set(row.company_key, row.snooze_until);
+    }
+  }
+  return result;
+}
+
+export async function getSnoozedKeys(
+  db: D1Database,
+  companyKeys: string[],
+  now = nowIso(),
+): Promise<Set<string>> {
+  return new Set((await getSnoozedUntilByKey(db, companyKeys, now)).keys());
 }

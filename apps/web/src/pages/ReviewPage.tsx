@@ -179,7 +179,7 @@ export function ReviewPage() {
         tone: "ok",
         text:
           action === "approve"
-            ? `${prospect.name} marked qualified.`
+            ? `${prospect.name} marked approved.`
             : action === "reject"
               ? `${prospect.name} rejected and added to the do-not-contact list.`
               : `${prospect.name} returned to review.`,
@@ -225,8 +225,8 @@ export function ReviewPage() {
           <h1 className="mt-1 text-2xl sm:text-3xl">Review queue</h1>
           <p className="mt-1 text-sm text-[color:var(--text-dim)]">
             {isAdmin
-              ? "Every scored, below-bar, not-assessed, qualified, and rejected prospect across all runs. Approve only the leads worth contacting."
-              : "Every scored, below-bar, not-assessed, qualified, and rejected prospect across all runs. Update contacts and flag what needs manual research; an admin approves or rejects leads."}
+              ? "Every scored, below-bar, not-assessed, approved, and rejected prospect across all runs. Approve only the leads worth contacting."
+              : "Every scored, below-bar, not-assessed, approved, and rejected prospect across all runs. Update contacts and flag what needs manual research; an admin approves or rejects leads."}
           </p>
         </div>
         <button
@@ -541,7 +541,7 @@ export function ReviewPage() {
         <div className="space-y-3 text-sm text-[color:var(--text-dim)]">
           {reviewDialog?.action === "approve" && (
             <p>
-              Approving marks this lead as qualified so it can be included in the export.
+              Approving marks this lead as approved so it can be included in the export.
               {reviewDialog.prospect.status === "not_scored"
                 ? " This lead was not scored automatically, so a note is required explaining why you are approving it."
                 : ""}

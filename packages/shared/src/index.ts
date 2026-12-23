@@ -11,5 +11,6 @@ export * from "./scoring";
 export * from "./prospect";
 export * from "./review";
 export * from "./run";
+export * from "./qualification";
 export * from "./api";
 export * from "./budget";

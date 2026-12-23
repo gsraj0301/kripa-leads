@@ -69,6 +69,7 @@ function zeroRunCounts(): RunCounts {
     enrichmentFailureReasons: {},
     droppedDelivered: 0,
     droppedSuppressed: 0,
+    droppedSnoozed: 0,
     outsideBoundary: 0,
     invalid: 0,
     duplicatePlaceIds: 0,

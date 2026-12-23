@@ -7,6 +7,7 @@ import {
   getDeliveredCompanyKeys,
   getRun,
   getRunBudgetHold,
+  getSnoozedKeys,
   getSuppressedKeys,
   insertEvent,
   listProspectsByRun,
@@ -697,6 +698,11 @@ runRoutes.post("/runs/:id/export", requireAdmin, async (c) => {
     exportable.map((prospect) => prospect.companyKey),
   );
   exportable = exportable.filter((prospect) => !suppressed.has(prospect.companyKey));
+  const snoozed = await getSnoozedKeys(
+    c.env.DB,
+    exportable.map((prospect) => prospect.companyKey),
+  );
+  exportable = exportable.filter((prospect) => !snoozed.has(prospect.companyKey));
 
   if (exportable.length === 0) {
     const totalScored = prospects.filter((p) => p.status === "scored").length;
@@ -704,7 +710,7 @@ runRoutes.post("/runs/:id/export", requireAdmin, async (c) => {
     throw new HttpError(
       409,
       "no_exportable_prospects",
-      `No exportable prospects (${totalScored} scored, ${totalQualified} qualified). Expand the area, add categories, or lower the fit floor, and retry.`,
+      `No exportable prospects (${totalScored} scored, ${totalQualified} approved). Expand the area, add categories, or lower the fit floor, and retry.`,
     );
   }
 

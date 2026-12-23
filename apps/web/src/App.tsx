@@ -10,6 +10,10 @@ import { RunsPage } from "./pages/Runs";
 import { RunDetailPage } from "./pages/RunDetail";
 import { SettingsPage } from "./pages/Settings";
 import { ReviewPage } from "./pages/ReviewPage";
+import { GridsPage } from "./pages/GridsPage";
+import { GridDetailPage } from "./pages/GridDetailPage";
+import { DoNotContactRequestsPage } from "./pages/DoNotContactRequestsPage";
+import { CallingReportPage } from "./pages/CallingReportPage";
 import { NotFoundPage } from "./pages/NotFound";
 
 type LoadState =
@@ -152,6 +156,24 @@ export function App() {
             }
           />
           <Route path="review" element={<ReviewPage />} />
+          <Route path="grids" element={<GridsPage />} />
+          <Route path="grids/:id" element={<GridDetailPage />} />
+          <Route
+            path="do-not-contact-requests"
+            element={
+              <AdminRoute>
+                <DoNotContactRequestsPage />
+              </AdminRoute>
+            }
+          />
+          <Route
+            path="reports/calling"
+            element={
+              <AdminRoute>
+                <CallingReportPage />
+              </AdminRoute>
+            }
+          />
           <Route
             path="runs"
             element={

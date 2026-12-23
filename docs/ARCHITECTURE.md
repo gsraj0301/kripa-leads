@@ -76,6 +76,18 @@ Deployed on Cloudflare Workers (Paid plan for production with Demo and Full run 
 | `GET /api/settings` | Get settings | `requireActor` |
 | `PUT /api/settings` | Update settings (admin) | `requireActor` + `requireAdmin` |
 | `POST /api/settings/approve` | Approve settings config (admin) | `requireActor` + `requireAdmin` |
+| `GET/POST /api/grids` | List accessible grids / create active grid | `requireActor` / admin |
+| `GET/PUT /api/grids/:id` | Grid detail / edit, reviewers, status | `requireActor` (assigned/admin) / admin |
+| `GET /api/grids/:id/leads` | Grid leads, filters, attempts/history | `requireActor` (assigned/admin) |
+| `POST /api/grids/:id/candidates` | Eligible Approved candidates with duplicate conflict details | admin |
+| `POST /api/grids/:id/leads/bulk` | Bulk add eligible Approved candidates | admin |
+| `PATCH /api/grids/:id/leads/:leadId` | Service interests, follow-up date (optimistic concurrency) | assigned/admin |
+| `POST /api/grids/:id/leads/:leadId/attempts` | Append call/email attempt; snooze or opt-out effects | assigned/admin |
+| `DELETE /api/grids/:id/leads/:leadId` | Remove lead from grid (retains history) | admin |
+| `POST /api/grids/:id/leads/:leadId/move` | Move lead preserving history; blocks active conflicts | admin |
+| `GET /api/do-not-contact-requests` | Opt-out request queue | `requireActor` + `requireAdmin` |
+| `POST /api/do-not-contact-requests/:id/resolve` | Confirm permanent DNC or dismiss with note restoring stage | admin |
+| `GET /api/reports/calling` | Calling calibration report by fit band/business type | admin |
 
 **Auth:** Cloudflare Access JWT (`Cf-Access-Jwt-Assertion` header) → `requireActor` middleware validates via remote JWKS, sets `actor = { email, mode: "access" }`. Dev bypass via `AUTH_DEV_BYPASS=true` + `ENVIRONMENT=development`. `requireAdmin` allows only emails in `ADMIN_EMAILS` (lowercase match); local dev bypass actor is admin when `ENVIRONMENT=development`. Security headers (`nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy`, `Permissions-Policy`) are applied to every response.
 
@@ -91,10 +103,11 @@ Deployed on Cloudflare Workers (Paid plan for production with Demo and Full run 
 | `enrichment/*` | Page fetch, text extraction, code facts (GSTIN, CIN), LLM extraction |
 | `extraction/quotes.ts` | `isValidQuote`, `quoteAppearsInText` quality gates |
 | `extraction/process.ts` | `extractProspect` → tags + counts, per-tag quote verification, failure diagnostics |
-| `settings.ts` | Zod schemas for all settings (segments, rubrics, discovery, enrichment, extraction, scoring, exports, narrative, demo, full) |
+| `settings.ts` | Zod schemas for all settings (segments, rubrics, discovery, enrichment, extraction, scoring, exports, narrative, demo, full, qualification) |
+| `qualification.ts` | Calling outcome keys/kinds, service interests, snooze helpers, attempt/positive helpers, candidate filters |
 | `budget.ts` | UTC reset helpers, mode selection, budget verdicts, usage schemas |
 | `segment.ts` | Segment schema, Geoapify category validation, category parsing, slug/unique ID helpers, `buildSegmentFromTemplate` support (tags, categories, rubric weights, tagStrength, pageRestrictedTags, soloPolicy) |
-| `run.ts` | `Run`, `RunCounts`, `RunSchema` |
+| `run.ts` | `Run`, `RunCounts` (including `droppedSnoozed`), `RunSchema` |
 | `prospect.ts` | `Prospect`, `Tag` schemas |
 | `errors.ts` | `GeoapifyError`, `CreditBudgetError`, `SubrequestBudgetExceeded`, `GroqQuotaError`, `HttpError`, `sanitizeErrorMessage`, `createBudgetedFetch` |
 
@@ -110,8 +123,14 @@ Deployed on Cloudflare Workers (Paid plan for production with Demo and Full run 
 - `events` (id, run_id, prospect_id, event_type, payload_json, actor_email, created_at)
 - `exports` (id, run_id, row_count, filename, filters_json, actor_email, created_at)
 - `do_not_contact` (company_key, reason, requested_at, requested_by, expires_at)
+- `qualification_grids` (id, name, description, segment_ids, reviewer_emails, status, counts, timestamps)
+- `qualification_grid_reviewers` (grid_id, email)
+- `qualification_grid_prospects` (id, grid_id, run_id, prospect_id, company_key, active_company_key nullable unique while active, stage_key, hidden/reason, service_interest_keys, follow_up_date, attempts_count, revision, removed metadata, timestamps)
+- `qualification_grid_attempts` (id, grid_id, grid_lead_id, prospect_id, channel, outcome_key, attempt_date, note, voided metadata, actor, created_at)
+- `prospect_snoozes` (company_key, snoozed_until, source grid/lead/attempt, timestamps)
+- `do_not_contact_requests` (id, grid_id, grid_lead_id, prospect_id, company_key, attempt_id, previous_stage_key/changed_at, status, resolution metadata, requested_at)
 
-**Queries (`packages/db/src/queries/`):** CRUD + `summarizeEnrichment`, `summarizeScoring`, `summarizeGroqUsage`, ledger seeding, reservation/release/spend, queue FIFO helpers, `getDeliveredCompanyKeys`, `getSuppressedKeys`, `getNextProspectForExtraction`, `markProspectNotScored`, `updateProspectScore`, `insertEvent`, `listProspectsForReview`, `listProspectsByRun`, `updateRunCounts`, `updateRunStatus`.
+**Queries (`packages/db/src/queries/`):** CRUD + `summarizeEnrichment`, `summarizeScoring`, `summarizeGroqUsage`, ledger seeding, reservation/release/spend, queue FIFO helpers, `getDeliveredCompanyKeys`, `getSuppressedKeys`, `getSnoozedKeys`, `getNextProspectForExtraction`, `markProspectNotScored`, `updateProspectScore`, `insertEvent`, `listProspectsForReview`, `listProspectsByRun`, `updateRunCounts`, `updateRunStatus`; `grids.ts` provides grid/reviewer CRUD, candidate filtering and duplicate conflict booleans, bulk/move/remove/metadata updates, atomic attempts with optimistic concurrency and snooze/opt-out effects, DNC request resolution/stage restoration, review membership removal, and calling report aggregation.
 
 ### 4. Workflows (`apps/workflows/src/`)
 
@@ -135,8 +154,12 @@ React 18 + React Router 6 + Vite 5 + Tailwind SPA; static assets served by the W
 - **New run** `/runs/new` — admin-only three-step wizard: area geocode → searchable/scrollable business-type picker (empty selection by default, select all/clear, overlapping-category warning) → run mode (`demo`/`full`) or Full default with today's budget check, shortfall details, AI pause notice, and explicit queue-for-next-reset option.
 - **Runs** `/runs` — admin-only all runs with status, queue/pause metadata, and counts; start/view/export actions.
 - **Run detail** `/runs/:id` — admin-only: start confirmation, staged progress (discover → enrich → score → complete), queued/paused/cancelled/failed states, live usage, run warnings, queue/resume timing, cancel action, run summary, not-assessed reasons, technical details, prospect review cards, inline contact editor, approve/reject/reset controls, "Why this score" explain panel, per-prospect event history, export preview, and Excel download.
-- **Review** `/review` — shared cross-run review queue (reviewer landing page): scored/below-bar/not-assessed/qualified/rejected prospects with run context, contact editing, research-flag toggle, evidence explain panel, and prospect history. Admin-only approve/reject/reset controls are hidden from reviewers and enforced server-side.
-- **Settings** `/settings` — admin only; hidden from reviewer navigation. Enable/disable business types, add/edit custom types cloned from a template (immutable generated IDs, validated Geoapify categories, fit floor), Demo config, Full enablement and external-subrequest budget, Excel exports, daily credit budget, approval status, and audit notes. Protected server-side by `requireAdmin`.
+- **Review** `/review` — shared cross-run review queue (reviewer landing page): scored/below-bar/not-assessed/approved/rejected prospects with run context, contact editing, research-flag toggle, evidence explain panel, and prospect history. Admin-only approve/reject/reset controls are hidden from reviewers and enforced server-side.
+- **Grids** `/grids` — admin grid creation/edit/archive, scoped enabled business types, reviewer email assignment; reviewers see active grids assigned to them.
+- **Grid detail** `/grids/:id` — assigned/admin append-only attempt logging, stale-conflict recovery, service interests/follow-up edit, history; admin candidate filters, bulk add, duplicate-grid conflict move, move/remove.
+- **Do-not-contact requests** `/do-not-contact-requests` — admin-only pending/resolved opt-out queue; confirm writes permanent suppression, dismiss requires note and restores prior stage/voids attempt.
+- **Calling report** `/reports/calling` — admin-only calibration by fit band and business type (unique called companies, interested, qualified opportunities, interest rates; call attempts only, voided excluded).
+- **Settings** `/settings` — admin only; hidden from reviewer navigation. Enable/disable business types, add/edit custom types cloned from a template (immutable generated IDs, validated Geoapify categories, fit floor), calling snooze months/outcome labels/service interests, Demo config, Full enablement and external-subrequest budget, Excel exports, daily credit budget, approval status, and audit notes. Protected server-side by `requireAdmin`.
 - **Not found** — fallback route.
 
 **Key components:** `ExplainPanel` — per-component breakdown (serviceFit, size, tenure, geography, contactability sub-components), verified tags with quotes, watch-outs, not-verified items. `export.ts` builds the client XLSX workbook with attribution, provenance, raw quotes, and summary sheet.
@@ -227,7 +250,7 @@ label = score >= high ? "High" : score >= medium ? "Medium" : "Low"
 - `requireActor` middleware on all `/api/*` except `/health`.
 - Dev bypass only when `AUTH_DEV_BYPASS=true` AND `ENVIRONMENT=development`.
 - Actor = `{ email, mode: "access" | "dev" }` stored in `c.get("actor")`; role derived from `ADMIN_EMAILS` Worker var via `requireAdmin` / `isAdminActor` (lowercase email match). `ADMIN_EMAILS` currently allows `rgoutham@kripa.tech`, `surya@kripa.tech`, and `gsurya@swasthicomputers.com`.
-- Admin/reviewer split: admins plan/start/cancel runs, view run lists/detail and `/api/usage`, mutate/approve settings and custom business types, approve/reject/reset prospects, and download exports. Reviewers only get `/api/review/prospects`, contact editing, research flagging, and prospect-scoped history; reviewer UI is `/review`. `/api/me` returns `{ actor, role, logoutUrl }`.
+- Admin/reviewer split: admins plan/start/cancel runs, view run lists/detail and `/api/usage`, mutate/approve settings and custom business types, approve/reject/reset prospects, download exports, create/edit/archive grids, assign reviewers, add/move/remove grid leads, resolve DNC requests, and view reports. Reviewers get `/api/review/prospects`, contact editing, research flagging, prospect-scoped history, active grids assigned to their email, attempt logging, and service/follow-up edits on assigned grid leads. `/api/me` returns `{ actor, role, logoutUrl }`.
 - Authenticated unknown `/api/*` → 404. Unauthenticated `/api/*` (except `/health`) → 401.
 - Security headers on all responses: `x-content-type-options: nosniff`, `x-frame-options: DENY`, `referrer-policy: strict-origin-when-cross-origin`, `permissions-policy: camera=(), microphone=(), geolocation=()`.
 - Cloudflare Access One-time PIN is enabled and `rgoutham@kripa.tech` is allowed in the application policy; add any further intended Kripa staff emails there. `ADMIN_EMAILS` only assigns roles after Access authenticates a user. No custom password system.
@@ -238,7 +261,7 @@ label = score >= high ? "High" : score >= medium ? "Medium" : "Low"
 
 | Environment | Wrangler | Domain | D1 | Workers Paid |
 |-------------|----------|--------|-----|--------------|
-| Production  | Worker `leads-kripa` (version `ac83818f-eff4-412c-a024-66246a4f79cf`) | `leads.kripa.tech` | `leads-kripa` (D1, ID `2ffe66f7-048a-488a-8e4d-abd45fb45097`) | Enabled for Full and Demo |
+| Production  | Worker `leads-kripa` (version `e549f3ed-08ba-47c8-aabd-4519dda46580`) | `leads.kripa.tech` | `leads-kripa` (D1, ID `2ffe66f7-048a-488a-8e4d-abd45fb45097`) | Enabled for Full and Demo |
 | Staging/Local | `wrangler dev` | `localhost:8787` | Local D1 (`.wrangler/state`) | Free (demo ≤45 subreq) |
 
 Runtime: Node 24.13.1 (`.nvmrc`), Wrangler 4.176.0, TypeScript ESM workspaces.
@@ -259,17 +282,19 @@ Runtime: Node 24.13.1 (`.nvmrc`), Wrangler 4.176.0, TypeScript ESM workspaces.
 - 0007 manufacturers_traders
 - 0008 public_sector_large_group
 - 0009 budget ledger and run queue
-- 0010 business type seeds (local; pending remote apply)
+- 0010 business type seeds
+- 0011 qualification grids, attempts, snoozes, DNC requests, `events.grid_id`
+- 0012 DNC dismiss previous-stage restore fields
 
 ---
 
 ## Testing
 
 - `npm run typecheck` → `tsc --noEmit` across all workspaces
-- `npm test` → `vitest run` in `@kripa/api` (**152 tests across 10 files**)
+- `npm test` → `vitest run` in `@kripa/api` (**161 tests across 11 files**)
 - `npm run build:web` → Vite production bundle
-- `npm run smoke` → `scripts/smoke-local.sh` against real local D1 + Worker over HTTP (health, usage ledger, dev admin role, settings/approval, geocode/run validation, workflow pipeline, review, events, export)
-- Test coverage: budget modes/ledger/queue helpers, scoring, discovery, enrichment, extraction/review, export, settings-config, auth/roles, API boundary
+- `npm run smoke` → `scripts/smoke-local.sh` against real local D1 + Worker over HTTP (health, usage ledger, dev admin role, settings/approval, geocode/run validation, workflow pipeline, review, events, export, grid candidates/bulk add/conflicts/move, attempts/stale conflicts/backdating, scope, snoozes, report calibration, DNC dismiss/confirm, review cascade)
+- Test coverage: budget modes/ledger/queue helpers, scoring, discovery, enrichment, extraction/review, export, settings-config, qualification config/helpers, auth/roles, API boundary
 
 ---
 
@@ -366,4 +391,4 @@ Runtime: Node 24.13.1 (`.nvmrc`), Wrangler 4.176.0, TypeScript ESM workspaces.
 
 ---
 
-*Updated from codebase state and remote deployment as of 2026-12-22. See `git log --oneline -20` for recent changes.*
+*Updated from codebase state and remote deployment as of 2026-12-23. See `git log --oneline -20` for recent changes.*

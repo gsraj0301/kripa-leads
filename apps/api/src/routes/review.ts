@@ -11,6 +11,7 @@ import {
   updateProspectContact,
   updateRunCounts,
   addSuppression,
+  removeProspectFromActiveGrids,
   removeSuppression,
   type ProspectContactUpdate,
 } from "@kripa/db";
@@ -251,8 +252,25 @@ reviewRoutes.post("/runs/:id/prospects/:prospectId/:action", requireAdmin, async
 
   // Resetting a rejection undoes the suppression it created, so a lead rejected
   // in error can be reviewed and exported again. Other reset transitions are no-ops.
+  if (action.data === "reject") {
+    await removeProspectFromActiveGrids(c.env.DB, {
+      prospectId: prospect.id,
+      companyKey: prospect.companyKey,
+      reason: "prospect_rejected",
+      actorEmail: c.get("actor").email,
+    });
+  }
+
   if (action.data === "reset" && prospect.status === "rejected") {
     await removeSuppression(c.env.DB, prospect.companyKey);
+  }
+  if (action.data === "reset") {
+    await removeProspectFromActiveGrids(c.env.DB, {
+      prospectId: prospect.id,
+      companyKey: prospect.companyKey,
+      reason: "prospect_reset",
+      actorEmail: c.get("actor").email,
+    });
   }
 
   await refreshReviewCounts(c.env.DB, run.id);

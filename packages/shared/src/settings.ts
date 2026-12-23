@@ -1,6 +1,10 @@
 import { z } from "zod";
 import { IsoDateSchema } from "./common";
 import {
+  QualificationConfigSchema,
+  QUALIFICATION_DEFAULTS,
+} from "./qualification";
+import {
   SegmentSchema,
   normalizeGeoapifyCategories,
   uniqueSegmentId,
@@ -629,6 +633,7 @@ export const SettingsConfigSchema = z
     narrative: NarrativeConfigSchema.default(NARRATIVE_DEFAULTS),
     demo: DemoConfigSchema.default(DEMO_DEFAULTS),
     full: FullConfigSchema.default(FULL_DEFAULTS),
+    qualification: QualificationConfigSchema.default(QUALIFICATION_DEFAULTS),
   })
   .superRefine((config, ctx) => {
     const ids = new Set<string>();
@@ -1073,4 +1078,5 @@ export const DEFAULT_SETTINGS_CONFIG: SettingsConfig = {
   narrative: NARRATIVE_DEFAULTS,
   demo: DEMO_DEFAULTS,
   full: FULL_DEFAULTS,
+  qualification: QUALIFICATION_DEFAULTS,
 };

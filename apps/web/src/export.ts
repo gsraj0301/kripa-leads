@@ -197,7 +197,7 @@ export function buildExportWorkbook(prospects: Prospect[], run: Run, settings: S
     ["Scored", counts.scored ?? ""],
     ["Below floor", counts.belowFloor ?? ""],
     ["Not scored", counts.notScored ?? ""],
-    ["Qualified", counts.qualified ?? ""],
+    ["Approved", counts.qualified ?? ""],
     ["Rejected", counts.rejected ?? ""],
     ["Exported", counts.exported ?? ""],
     ["Credits used", counts.creditsUsed ?? ""],

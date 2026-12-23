@@ -99,7 +99,7 @@ export function RunsPage() {
                 <div className="mt-3 flex flex-wrap gap-2 text-xs text-[color:var(--text-dim)]">
                   <span className="chip chip-neutral">Found {run.counts.raw}</span>
                   <span className="chip chip-neutral">Scored {run.counts.scored}</span>
-                  <span className="chip chip-ok">Qualified {run.counts.qualified}</span>
+                  <span className="chip chip-ok">Approved {run.counts.qualified}</span>
                   <span className="chip chip-urgent">Rejected {run.counts.rejected}</span>
                   {run.counts.notScored > 0 && (
                     <span className="chip chip-warn">Not assessed {run.counts.notScored}</span>

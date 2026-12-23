@@ -6,5 +6,6 @@ export * from "./queries/prospects";
 export * from "./queries/deliveries";
 export * from "./queries/do-not-contact";
 export * from "./queries/events";
+export * from "./queries/grids";
 export * from "./queries/budget";
 export * from "./queries/exports";

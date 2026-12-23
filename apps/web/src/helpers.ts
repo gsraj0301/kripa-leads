@@ -116,7 +116,7 @@ export function prospectStatusLabel(status: string): string {
     case "not_scored":
       return "Not assessed";
     case "qualified":
-      return "Qualified";
+      return "Approved";
     case "rejected":
       return "Rejected";
     case "exported":
@@ -222,7 +222,7 @@ export const REVIEW_FILTERS = [
   ["scored", "Scored"],
   ["below_floor", "Below bar"],
   ["not_scored", "Not assessed"],
-  ["qualified", "Qualified"],
+  ["qualified", "Approved"],
   ["rejected", "Rejected"],
 ] as const;
 

@@ -4,6 +4,7 @@ import { jsonText, newId, nowIso, parseJson } from "../util";
 export interface InsertEventInput {
   runId?: string | null;
   prospectId?: string | null;
+  gridId?: string | null;
   eventType: string;
   payload?: Record<string, unknown>;
   actorEmail?: string | null;
@@ -13,6 +14,7 @@ export interface Event {
   id: string;
   runId: string | null;
   prospectId: string | null;
+  gridId: string | null;
   eventType: string;
   payload: Record<string, unknown>;
   actorEmail: string | null;
@@ -24,6 +26,7 @@ function toEvent(row: EventRow): Event {
     id: row.id,
     runId: row.run_id,
     prospectId: row.prospect_id,
+    gridId: row.grid_id ?? null,
     eventType: row.event_type,
     payload: parseJson<Record<string, unknown>>(row.payload_json, {}),
     actorEmail: row.actor_email,
@@ -36,13 +39,14 @@ export async function insertEvent(db: D1Database, input: InsertEventInput): Prom
   const now = nowIso();
   await db
     .prepare(
-      `INSERT INTO events (id, run_id, prospect_id, event_type, payload_json, actor_email, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO events (id, run_id, prospect_id, grid_id, event_type, payload_json, actor_email, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .bind(
       id,
       input.runId ?? null,
       input.prospectId ?? null,
+      input.gridId ?? null,
       input.eventType,
       jsonText(input.payload ?? {}),
       input.actorEmail ?? null,
@@ -53,6 +57,7 @@ export async function insertEvent(db: D1Database, input: InsertEventInput): Prom
     id,
     runId: input.runId ?? null,
     prospectId: input.prospectId ?? null,
+    gridId: input.gridId ?? null,
     eventType: input.eventType,
     payload: input.payload ?? {},
     actorEmail: input.actorEmail ?? null,

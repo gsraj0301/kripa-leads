@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { buildExportWorkbook, exportFilename } from "../../web/src/export";
 import * as XLSX from "@e965/xlsx";
 import type { Prospect, Run, Settings } from "@kripa/shared";
-import { DEMO_DEFAULTS, FULL_DEFAULTS } from "@kripa/shared";
+import { DEMO_DEFAULTS, FULL_DEFAULTS, QUALIFICATION_DEFAULTS } from "@kripa/shared";
 
 function makeRun(area = "Chennai"): Run {
   return {
@@ -45,6 +45,7 @@ function makeRun(area = "Chennai"): Run {
       enrichmentFailureReasons: {},
       droppedDelivered: 0,
       droppedSuppressed: 0,
+      droppedSnoozed: 0,
       outsideBoundary: 0,
       enterpriseExcluded: 0,
       invalid: 0,
@@ -144,6 +145,7 @@ function makeSettings(): Settings {
     },
     demo: DEMO_DEFAULTS,
     full: FULL_DEFAULTS,
+    qualification: QUALIFICATION_DEFAULTS,
     configVersion: 1,
     approved: false,
     provisional: true,

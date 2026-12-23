@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import {
+  QUALIFICATION_DEFAULTS,
   buildSegmentFromTemplate,
   isValidGeoapifyCategory,
   normalizeGeoapifyCategories,
@@ -40,7 +41,68 @@ function configOf(settings: Settings): SettingsConfig {
     narrative: settings.narrative,
     demo: settings.demo,
     full: settings.full,
+    qualification: settings.qualification ?? QUALIFICATION_DEFAULTS,
   };
+}
+
+function ServiceInterestAdder({
+  existingKeys,
+  onAdd,
+}: {
+  existingKeys: string[];
+  onAdd: (service: { key: string; label: string }) => void;
+}) {
+  const [key, setKey] = useState("");
+  const [label, setLabel] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const add = () => {
+    const normalized = key.trim().toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "");
+    const cleanLabel = label.trim();
+    if (!normalized || !/^[a-z][a-z0-9_]*$/.test(normalized)) {
+      setError("Enter a service key like gst or virtual_cfo.");
+      return;
+    }
+    if (existingKeys.includes(normalized)) {
+      setError("That service key already exists.");
+      return;
+    }
+    if (!cleanLabel) {
+      setError("Enter a service label.");
+      return;
+    }
+    onAdd({ key: normalized, label: cleanLabel });
+    setKey("");
+    setLabel("");
+    setError(null);
+  };
+  return (
+    <div className="mt-3 rounded border border-[color:var(--border)] p-3">
+      <div className="flex flex-wrap items-end gap-2">
+        <label className="field min-w-[9rem]">
+          <span>New service key</span>
+          <input
+            className="input"
+            value={key}
+            placeholder="virtual_cfo"
+            onChange={(event) => setKey(event.target.value)}
+          />
+        </label>
+        <label className="field min-w-[12rem] flex-1">
+          <span>New service label</span>
+          <input
+            className="input"
+            value={label}
+            placeholder="Virtual CFO"
+            onChange={(event) => setLabel(event.target.value)}
+          />
+        </label>
+        <button type="button" className="btn btn-ghost btn-sm" onClick={add}>
+          Add service
+        </button>
+      </div>
+      {error && <p className="mt-2 text-xs text-[color:var(--danger)]">{error}</p>}
+    </div>
+  );
 }
 
 export function SettingsPage() {
@@ -431,6 +493,119 @@ export function SettingsPage() {
             </span>
           </span>
         </label>
+      </section>
+
+      <section className="card p-5">
+        <h2 className="text-lg font-semibold">Calling outcomes and services</h2>
+        <p className="mt-1 text-sm text-[color:var(--text-dim)]">
+          Rename outcome labels and manage the services reviewers can tag. Outcome behaviour stays fixed: Not
+          interested snoozes a company, and Asked not to contact triggers the admin do-not-contact review.
+        </p>
+        <div className="mt-4 max-w-xs">
+          <label className="field">
+            <span>Not-interested snooze (months)</span>
+            <input
+              type="number"
+              min={1}
+              max={24}
+              className="input"
+              value={draft.qualification.snoozeMonths}
+              onChange={(event) =>
+                setDraft((current) => ({
+                  ...current,
+                  qualification: {
+                    ...current.qualification,
+                    snoozeMonths: Math.max(1, Math.min(24, Number(event.target.value) || 1)),
+                  },
+                }))
+              }
+            />
+            <span className="text-xs text-[color:var(--text-dim)]">
+              Default 9 months. Keep between 6 and 12 months for normal sales cycles.
+            </span>
+          </label>
+        </div>
+        <div className="mt-4 grid gap-2 md:grid-cols-2">
+          {draft.qualification.outcomes.map((outcome, index) => (
+            <label key={outcome.key} className="field">
+              <span>
+                {outcome.key} <span className="chip chip-neutral ml-1">{outcome.kind.replace("_", " ")}</span>
+              </span>
+              <input
+                className="input"
+                value={outcome.label}
+                maxLength={80}
+                onChange={(event) =>
+                  setDraft((current) => ({
+                    ...current,
+                    qualification: {
+                      ...current.qualification,
+                      outcomes: current.qualification.outcomes.map((item, itemIndex) =>
+                        itemIndex === index ? { ...item, label: event.target.value } : item,
+                      ),
+                    },
+                  }))
+                }
+              />
+            </label>
+          ))}
+        </div>
+        <div className="mt-5">
+          <div className="eyebrow">Service interests</div>
+          <div className="mt-2 space-y-2">
+            {draft.qualification.services.map((service, index) => (
+              <div key={service.key} className="flex flex-wrap items-end gap-2">
+                <label className="field min-w-[10rem] flex-1">
+                  <span>Label</span>
+                  <input
+                    className="input"
+                    value={service.label}
+                    maxLength={80}
+                    onChange={(event) =>
+                      setDraft((current) => ({
+                        ...current,
+                        qualification: {
+                          ...current.qualification,
+                          services: current.qualification.services.map((item, itemIndex) =>
+                            itemIndex === index ? { ...item, label: event.target.value } : item,
+                          ),
+                        },
+                      }))
+                    }
+                  />
+                </label>
+                <div className="pb-1 font-mono text-xs text-[color:var(--text-dim)]">{service.key}</div>
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  onClick={() =>
+                    setDraft((current) => ({
+                      ...current,
+                      qualification: {
+                        ...current.qualification,
+                        services: current.qualification.services.filter((_, itemIndex) => itemIndex !== index),
+                      },
+                    }))
+                  }
+                >
+                  Remove
+                </button>
+              </div>
+            ))}
+          </div>
+          <ServiceInterestAdder
+            existingKeys={draft.qualification.services.map((service) => service.key)}
+            onAdd={(service) =>
+              setDraft((current) => ({
+                ...current,
+                qualification: {
+                  ...current.qualification,
+                  services: [...current.qualification.services, service],
+                },
+              }))
+            }
+          />
+        </div>
       </section>
 
       <section className="card p-5">

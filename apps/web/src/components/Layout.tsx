@@ -25,6 +25,9 @@ export function Layout() {
               </>
             )}
             <NavLink to="/review">Review</NavLink>
+            <NavLink to="/grids">Grids</NavLink>
+            {isAdmin && <NavLink to="/reports/calling">Calling report</NavLink>}
+            {isAdmin && <NavLink to="/do-not-contact-requests">DNC review</NavLink>}
             {isAdmin && <NavLink to="/settings">Settings</NavLink>}
           </div>
 
